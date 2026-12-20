@@ -16,3 +16,6 @@ local.properties
 
 # Kotlin incremental compilation cache
 .kotlin
+
+# Harness transcripts (tools/gateway_harness.py --log)
+*.jsonl

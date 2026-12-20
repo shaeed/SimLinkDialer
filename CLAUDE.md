@@ -140,6 +140,17 @@ decisions most likely to trip you up:
 - **Inbound SMS is the one event whose loss is unrecoverable** from the `connected` snapshot, so the
   server re-reads `recent_sms` after a reconnect. Do not add a queue; the protocol does not have one.
 
+## Testing on hardware
+
+- `docs/DEVICE_TEST_PLAN.md` — 228 manual test cases split by phase, with a gating section to run
+  first. Its §6 lists places where the code and `PROTOCOL.md` disagree; expected results follow the
+  **code**.
+- `tools/gateway_harness.py` — a stand-in Asterisk server for driving the app by hand
+  (`pip install websockets==17.4`). It logs every frame to JSONL and prints `WARN` lines for
+  protocol violations: a first frame that is not `connected`, a missed heartbeat, a duplicate
+  terminal state, a stray `request_id`, a `data`/`params` envelope, a millisecond timestamp, or more
+  than one open connection. Treat a WARN as a failure even when the test passed.
+
 ## Runtime prerequisites on the device
 
 - The app must hold the **default dialer role** or Telecom never binds `CallControlService`, and no
