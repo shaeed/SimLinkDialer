@@ -1,0 +1,40 @@
+package com.shaeed.simlinkdialer.call
+
+import com.shaeed.simlinkdialer.protocol.CallSnapshot
+import com.shaeed.simlinkdialer.protocol.Protocol
+
+/**
+ * Picks which call a command applies to when the server omits `call_id` (PROTOCOL.md §2).
+ *
+ * The spec's `answer()` / `hangup()` take no arguments, so this fallback is load-bearing, not a
+ * convenience.
+ */
+object CallTargets {
+
+    /** Target priority per command; first state present in the registry wins. */
+    private val PRIORITY: Map<String, List<String>> = mapOf(
+        Protocol.Cmd.ANSWER to listOf(Protocol.State.RINGING),
+        Protocol.Cmd.REJECT to listOf(Protocol.State.RINGING),
+        Protocol.Cmd.HANGUP to listOf(
+            Protocol.State.CONNECTED,
+            Protocol.State.CALLING,
+            Protocol.State.DIALING,
+            Protocol.State.HOLDING,
+            Protocol.State.RINGING,
+        ),
+        Protocol.Cmd.DTMF to listOf(Protocol.State.CONNECTED),
+    )
+
+    /**
+     * @return the id of the call [cmd] should act on, or null when nothing qualifies (the caller
+     *   then replies `no_call`). Terminal calls are never targeted.
+     */
+    fun select(cmd: String, calls: List<CallSnapshot>): Int? {
+        val wanted = PRIORITY[cmd] ?: return null
+        val live = calls.filterNot { it.state in Protocol.State.TERMINAL }
+        for (state in wanted) {
+            live.firstOrNull { it.state == state }?.let { return it.callId }
+        }
+        return null
+    }
+}

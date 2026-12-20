@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The gateway normally talks to an Asterisk box on the same LAN over plain ws://, which OkHttp
+    blocks by default at targetSdk 28+. Cleartext is allowed app-wide; use wss:// and tighten this
+    to a domain-config if the server is ever reachable off the local network.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
