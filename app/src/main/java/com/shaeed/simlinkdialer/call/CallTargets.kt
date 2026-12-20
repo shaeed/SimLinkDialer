@@ -23,6 +23,8 @@ object CallTargets {
             Protocol.State.RINGING,
         ),
         Protocol.Cmd.DTMF to listOf(Protocol.State.CONNECTED),
+        Protocol.Cmd.HOLD to listOf(Protocol.State.CONNECTED),
+        Protocol.Cmd.RESUME to listOf(Protocol.State.HOLDING),
     )
 
     /**

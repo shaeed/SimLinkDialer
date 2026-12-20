@@ -3,6 +3,7 @@ package com.shaeed.simlinkdialer
 import android.os.Build
 import android.os.SystemClock
 import android.telecom.Call
+import android.telecom.PhoneAccountHandle
 import android.telecom.VideoProfile
 import com.shaeed.simlinkdialer.call.CallTargets
 import com.shaeed.simlinkdialer.protocol.CallSnapshot
@@ -34,6 +35,13 @@ object CallManager {
     private val lock = Any()
     private val entries = LinkedHashMap<Int, Entry>()
     private var nextId = 1
+
+    /**
+     * Resolves a call's `PhoneAccountHandle` to a SIM slot. Injected by [GatewayService] because
+     * the mapping needs a Context, and left null until then so snapshots simply omit `sim`.
+     */
+    @Volatile
+    var simSlotResolver: ((PhoneAccountHandle?) -> Int?)? = null
 
     /** Request id of a `dial` that has not yet been matched to a Telecom call. */
     private var pendingDialRequestId: Int? = null
@@ -125,6 +133,7 @@ object CallManager {
             } else {
                 null
             },
+            simSlot = simSlotResolver?.invoke(entry.call.details?.accountHandle),
         )
     }
 
@@ -142,6 +151,21 @@ object CallManager {
 
     fun hangup(id: Int?): CallOpResult = withTarget(Protocol.Cmd.HANGUP, id) { call ->
         call.disconnect()
+        CallOpResult.OK
+    }
+
+    fun hold(id: Int?): CallOpResult = withTarget(Protocol.Cmd.HOLD, id) { call ->
+        // Holding is a network feature; a call that lacks the capability cannot be held at all.
+        if (call.details?.can(Call.Details.CAPABILITY_HOLD) != true) {
+            return@withTarget CallOpResult.NOT_ALLOWED
+        }
+        call.hold()
+        CallOpResult.OK
+    }
+
+    fun resume(id: Int?): CallOpResult = withTarget(Protocol.Cmd.RESUME, id) { call ->
+        if (stateOf(call) != Call.STATE_HOLDING) return@withTarget CallOpResult.NOT_ALLOWED
+        call.unhold()
         CallOpResult.OK
     }
 

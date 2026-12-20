@@ -13,12 +13,22 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
+import com.shaeed.simlinkdialer.device.BatteryMonitor
+import com.shaeed.simlinkdialer.device.DeviceInfo
+import com.shaeed.simlinkdialer.device.NetworkMonitor
+import com.shaeed.simlinkdialer.device.Permissions
+import com.shaeed.simlinkdialer.device.SimInfo
+import com.shaeed.simlinkdialer.device.Throttle
+import com.shaeed.simlinkdialer.messaging.SmsGateway
+import com.shaeed.simlinkdialer.messaging.UssdRunner
 import com.shaeed.simlinkdialer.net.GatewayClient
 import com.shaeed.simlinkdialer.protocol.Protocol
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Always-on half of the gateway: owns the WebSocket link, the heartbeat and command dispatch.
+ * Always-on half of the gateway: owns the WebSocket link, the heartbeat, the device monitors and
+ * command dispatch.
  *
  * Deliberately separate from [CallControlService]. Android binds an `InCallService` only while
  * calls exist, so the socket cannot live there — it would drop between calls. Do not merge the two
@@ -27,10 +37,17 @@ import org.json.JSONObject
 class GatewayService : Service() {
 
     private lateinit var settings: GatewaySettings
+    private lateinit var simInfo: SimInfo
+    private lateinit var networkMonitor: NetworkMonitor
+    private lateinit var batteryMonitor: BatteryMonitor
+    private lateinit var smsGateway: SmsGateway
+    private lateinit var ussdRunner: UssdRunner
     private lateinit var router: CommandRouter
     private lateinit var client: GatewayClient
+
     private val handler = Handler(Looper.getMainLooper())
     private var startedAtMillis = 0L
+    private val healthThrottle = Throttle(HEALTH_MIN_INTERVAL_MS)
 
     private val heartbeatToken = Any()
 
@@ -39,10 +56,32 @@ class GatewayService : Service() {
         instance = this
         startedAtMillis = SystemClock.elapsedRealtime()
         settings = GatewaySettings(this)
+        simInfo = SimInfo(this)
+
+        // Lets CallManager stamp `sim` onto call events without needing a Context of its own.
+        CallManager.simSlotResolver = { handle -> simInfo.slotForPhoneAccount(handle) }
+
+        networkMonitor = NetworkMonitor(
+            context = this,
+            simInfo = simInfo,
+            emit = { emit(Protocol.Event.NETWORK, it) },
+            log = ::log,
+        )
+        batteryMonitor = BatteryMonitor(this) { emit(Protocol.Event.BATTERY, it) }
+        smsGateway = SmsGateway(this, simInfo, ::emitEvent, ::log)
+        ussdRunner = UssdRunner(this, simInfo, handler, ::emitEvent, ::log)
+
         router = CommandRouter(
             context = this,
             appVersion = appVersion(),
             deviceId = settings.deviceId,
+            simInfo = simInfo,
+            networkMonitor = networkMonitor,
+            batteryMonitor = batteryMonitor,
+            smsGateway = smsGateway,
+            ussdRunner = ussdRunner,
+            health = ::healthJson,
+            config = ::configJson,
             log = ::log,
         )
         client = GatewayClient(
@@ -53,7 +92,11 @@ class GatewayService : Service() {
             onOpened = ::onLinkOpened,
             onCommand = ::onCommand,
         )
+
         startForegroundNotification()
+        networkMonitor.start()
+        batteryMonitor.start()
+        smsGateway.start()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -70,7 +113,11 @@ class GatewayService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(heartbeatToken)
+        networkMonitor.stop()
+        batteryMonitor.stop()
+        smsGateway.stop()
         client.shutdown()
+        CallManager.simSlotResolver = null
         instance = null
         super.onDestroy()
     }
@@ -81,22 +128,26 @@ class GatewayService : Service() {
 
     /**
      * The first frame on a new connection, built on the OkHttp thread. The call snapshot lets the
-     * server recover if the link dropped mid-call, since events are never queued while offline.
+     * server recover if the link dropped mid-call, since events are never queued while offline;
+     * the SIM list saves it a follow-up query for its own trunks.
      */
     private fun helloFrame(): JSONObject = Protocol.event(
         Protocol.Event.CONNECTED,
         System.currentTimeMillis(),
-        JSONObject()
-            .put("protocol_version", Protocol.VERSION)
-            .put("app_version", appVersion())
-            .put("device_id", settings.deviceId)
-            .put(Protocol.KEY_CALLS, Protocol.callsArray(CallManager.snapshot())),
+        DeviceInfo.json(this, appVersion(), settings.deviceId)
+            .put(Protocol.KEY_CALLS, Protocol.callsArray(CallManager.snapshot()))
+            .put("sims", simInfo.json().optJSONArray("sims") ?: JSONArray()),
     )
 
     /** Main-thread follow-up, ordered before any command because both are posted to the looper. */
     private fun onLinkOpened() {
         router.resetCache()
+        // A fresh connection should see current readings, not whatever the throttles remember.
+        networkMonitor.resetThrottles()
+        batteryMonitor.resetThrottle()
+        healthThrottle.reset()
         updateNotification("Connected to ${settings.serverUrl}")
+        emitHealth()
     }
 
     private fun onCommand(command: Protocol.Inbound.Command) {
@@ -112,13 +163,13 @@ class GatewayService : Service() {
             object : Runnable {
                 override fun run() {
                     if (client.isConnected) {
-                        emitFrom(
-                            this@GatewayService,
+                        emit(
                             Protocol.Event.HEARTBEAT,
                             JSONObject()
-                                .put("uptime_s", (SystemClock.elapsedRealtime() - startedAtMillis) / 1000)
+                                .put("uptime_s", uptimeSeconds())
                                 .put("call_count", CallManager.snapshot().size),
                         )
+                        emitHealth()
                     }
                     handler.postAtTime(
                         this,
@@ -132,17 +183,54 @@ class GatewayService : Service() {
         )
     }
 
+    // ---- health and config -------------------------------------------------------------------
+
+    private fun uptimeSeconds(): Long = (SystemClock.elapsedRealtime() - startedAtMillis) / 1000
+
+    /**
+     * Everything the server needs to tell "the gateway is idle" from "the gateway is broken":
+     * a revoked permission or a lost dialer role silently disables call control.
+     */
+    private fun healthJson(): JSONObject = JSONObject()
+        .put("link", if (client.isConnected) "up" else "down")
+        .put("uptime_s", uptimeSeconds())
+        .put("call_count", CallManager.snapshot().size)
+        .put("dialer_role", Permissions.hasDialerRole(this))
+        .put("doze_exempt", Permissions.isDozeExempt(this))
+        .put("missing_permissions", JSONArray(Permissions.missing(this)))
+
+    /** Rides along with the heartbeat, but only when something changed and at most once a minute. */
+    private fun emitHealth() {
+        val health = healthJson()
+        val key = listOf(
+            health.optString("link"),
+            health.optBoolean("dialer_role"),
+            health.optBoolean("doze_exempt"),
+            health.optJSONArray("missing_permissions").toString(),
+        )
+        if (healthThrottle.shouldEmit(key, System.currentTimeMillis())) {
+            emit(Protocol.Event.HEALTH, health)
+        }
+    }
+
+    /** Read-only, and never the auth token. */
+    private fun configJson(): JSONObject = JSONObject()
+        .put("server_url", settings.serverUrl)
+        .put("protocol_version", Protocol.VERSION)
+        .put("heartbeat_interval_s", Protocol.HEARTBEAT_INTERVAL_MS / 1000)
+        .put("device_id", settings.deviceId)
+        .put("auth_token_set", settings.authToken.isNotEmpty())
+
     // ---- notification ----------------------------------------------------------------------
 
     private fun startForegroundNotification() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Gateway link",
-                NotificationManager.IMPORTANCE_LOW,
-            )
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        }
+        // minSdk is 26, so a channel is always required.
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Gateway link",
+            NotificationManager.IMPORTANCE_LOW,
+        )
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         val notification = buildNotification("Starting…")
         // The typed overload exists from Q; on API 34+ the connectedDevice type also requires the
         // CHANGE_NETWORK_STATE prerequisite declared in the manifest, or this throws.
@@ -186,19 +274,26 @@ class GatewayService : Service() {
 
     private fun log(message: String) = LogBuffer.append(message)
 
+    /** Instance-scoped emit, for the monitors wired up in [onCreate]. */
+    private fun emitEvent(event: String, fields: JSONObject) = emitFrom(this, event, fields)
+
+    private fun emit(event: String, fields: JSONObject) = emitFrom(this, event, fields)
+
     companion object {
         const val EXTRA_SERVER_URL = "SERVER_URL"
         const val EXTRA_AUTH_TOKEN = "AUTH_TOKEN"
 
         private const val CHANNEL_ID = "simlink_gateway"
         private const val NOTIFICATION_ID = 101
+        private const val HEALTH_MIN_INTERVAL_MS = 60_000L
 
         @Volatile
         private var instance: GatewayService? = null
 
         /**
          * Sends a fire-and-forget event. Events are dropped when the link is down — by design, see
-         * PROTOCOL.md §5; the server re-syncs from the `connected` snapshot.
+         * PROTOCOL.md §5; the server re-syncs from the `connected` snapshot, and for inbound SMS
+         * from `recent_sms`.
          */
         fun emit(event: String, fields: JSONObject) {
             val service = instance

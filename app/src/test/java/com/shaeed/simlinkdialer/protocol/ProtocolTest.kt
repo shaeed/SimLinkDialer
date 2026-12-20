@@ -79,6 +79,41 @@ class ProtocolTest {
         assertEquals(3, Protocol.callId(JSONObject().put("call_id", 3)))
     }
 
+    @Test
+    fun `sim slot is optional and must be a real slot`() {
+        assertNull(Protocol.simSlot(JSONObject()))
+        assertEquals(0, Protocol.simSlot(JSONObject().put("sim", 0)))
+        assertEquals(1, Protocol.simSlot(JSONObject().put("sim", 1)))
+        // A negative slot is meaningless; treat it as "unspecified" rather than an error.
+        assertNull(Protocol.simSlot(JSONObject().put("sim", -1)))
+    }
+
+    @Test
+    fun `sim slot is reported on call json when known`() {
+        val json = Protocol.callJson(snapshot(1, Protocol.State.CONNECTED).copy(simSlot = 1))
+        assertEquals(1, json.getInt("sim"))
+        assertTrue(!Protocol.callJson(snapshot(1, Protocol.State.CONNECTED)).has("sim"))
+    }
+
+    @Test
+    fun `limit is clamped into a serveable range`() {
+        assertEquals(Protocol.DEFAULT_LIMIT, Protocol.limit(JSONObject()))
+        assertEquals(5, Protocol.limit(JSONObject().put("limit", 5)))
+        assertEquals(Protocol.MAX_LIMIT, Protocol.limit(JSONObject().put("limit", 10_000)))
+        assertEquals(1, Protocol.limit(JSONObject().put("limit", 0)))
+        assertEquals(1, Protocol.limit(JSONObject().put("limit", -3)))
+    }
+
+    @Test
+    fun `bool args accept json booleans and their string spellings`() {
+        assertEquals(true, Protocol.boolArg(JSONObject().put("enabled", true), "enabled"))
+        assertEquals(false, Protocol.boolArg(JSONObject().put("enabled", false), "enabled"))
+        assertEquals(true, Protocol.boolArg(JSONObject().put("enabled", "TRUE"), "enabled"))
+        // Absent or unreadable means "the server did not say", not "false".
+        assertNull(Protocol.boolArg(JSONObject(), "enabled"))
+        assertNull(Protocol.boolArg(JSONObject().put("enabled", "yes"), "enabled"))
+    }
+
     private fun snapshot(id: Int, state: String) =
         CallSnapshot(callId = id, number = "+911", state = state, direction = Protocol.DIRECTION_IN)
 }

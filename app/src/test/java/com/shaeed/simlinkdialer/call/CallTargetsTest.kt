@@ -63,9 +63,25 @@ class CallTargetsTest {
     }
 
     @Test
+    fun `hold targets the connected call and resume the held one`() {
+        val calls = listOf(
+            call(1, Protocol.State.HOLDING),
+            call(2, Protocol.State.CONNECTED),
+        )
+        assertEquals(2, CallTargets.select(Protocol.Cmd.HOLD, calls))
+        assertEquals(1, CallTargets.select(Protocol.Cmd.RESUME, calls))
+    }
+
+    @Test
+    fun `hold and resume do not fall back to each other`() {
+        assertNull(CallTargets.select(Protocol.Cmd.HOLD, listOf(call(1, Protocol.State.HOLDING))))
+        assertNull(CallTargets.select(Protocol.Cmd.RESUME, listOf(call(1, Protocol.State.CONNECTED))))
+    }
+
+    @Test
     fun `no calls and unknown commands select nothing`() {
         assertNull(CallTargets.select(Protocol.Cmd.ANSWER, emptyList()))
-        assertNull(CallTargets.select("sim_info", listOf(call(1, Protocol.State.CONNECTED))))
+        assertNull(CallTargets.select(Protocol.Cmd.SIM_INFO, listOf(call(1, Protocol.State.CONNECTED))))
     }
 
     private fun call(id: Int, state: String) = CallSnapshot(

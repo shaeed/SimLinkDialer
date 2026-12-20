@@ -1,6 +1,5 @@
 package com.shaeed.simlinkdialer
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.app.role.RoleManager
 import android.content.Context
@@ -49,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.shaeed.simlinkdialer.device.Permissions
 import com.shaeed.simlinkdialer.ui.theme.SimLinkDialerTheme
 
 /**
@@ -71,16 +71,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
-/** Permissions the gateway needs at runtime; the rest are normal permissions. */
-private fun runtimePermissions(): Array<String> = buildList {
-    add(Manifest.permission.CALL_PHONE)
-    add(Manifest.permission.READ_PHONE_STATE)
-    add(Manifest.permission.READ_CALL_LOG)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        add(Manifest.permission.POST_NOTIFICATIONS)
-    }
-}.toTypedArray()
 
 /**
  * ACTION_CHANGE_DEFAULT_DIALER stopped working in Android Q; the role has to be requested through
@@ -134,7 +124,7 @@ fun GatewayDashboard() {
         )
     }
 
-    LaunchedEffect(Unit) { permissionLauncher.launch(runtimePermissions()) }
+    LaunchedEffect(Unit) { permissionLauncher.launch(Permissions.runtime()) }
 
     LaunchedEffect(logs.size) {
         if (logs.isNotEmpty()) listState.animateScrollToItem(logs.size - 1)

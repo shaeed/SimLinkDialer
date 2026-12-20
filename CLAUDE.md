@@ -21,8 +21,9 @@ Single Gradle module (`:app`), Kotlin + Jetpack Compose. Package / applicationId
 
 - **Audio is bridged in hardware, not in software.** The phone behaves like an ordinary phone and
   audio leaves over a 3.5 mm, USB or Bluetooth headset, which Linux captures externally. Do not add
-  GSM PCM capture, audio recording, or RTP streaming to this app — only *routing* control
-  (speaker/Bluetooth); `MODIFY_AUDIO_SETTINGS` is declared but not yet used.
+  GSM PCM capture, audio recording, or RTP streaming to this app — only *routing* control, which is
+  what the `audio_route` command does. A call that lands on the earpiece is inaudible to Asterisk,
+  so routing is load-bearing here in a way it is not in an ordinary dialer.
 - **No root, no vendor-specific APIs.** The phone must be swappable for any supported Android
   device, so stay on public Telecom/Telephony APIs.
 - **Android always connects outward**: Android is the WebSocket *client*, Asterisk the *server*.
@@ -46,7 +47,7 @@ Use `./gradlew` from Bash or `gradlew.bat` from PowerShell.
 ./gradlew :app:installDebug            # build + install on connected device
 ./gradlew :app:testDebugUnitTest       # JVM unit tests
 ./gradlew :app:connectedAndroidTest    # instrumented tests (device/emulator required)
-./gradlew :app:lintDebug
+./gradlew :app:lintDebug              # catches NewApi — the compiler will not
 ./gradlew clean
 
 # single unit test class / method
@@ -83,9 +84,18 @@ A full `assembleDebug` from cold takes ~4 minutes here.
 | `MainActivity.kt` | Compose dashboard: URL + token fields, start/reconnect, dialer-role and doze buttons, live log. Also the `ACTION_DIAL` activity (role eligibility). |
 | `GatewayService.kt` | Always-on foreground service. Owns the client, the 15 s heartbeat, the `connected` snapshot, and the static `emit()` the Telecom side sends events through. |
 | `net/GatewayClient.kt` | The WebSocket itself: one `OkHttpClient`, bearer auth on the upgrade, exponential backoff, cancels the previous socket before opening a new one. Delivers commands on the **main looper**. |
-| `CommandRouter.kt` | Executes commands, builds replies, and holds the 32-entry per-connection reply cache that makes retries idempotent. |
+| `CommandRouter.kt` | Dispatches every command, builds replies, and holds the 32-entry per-connection reply cache that makes retries idempotent. Domain work is delegated, not inlined. |
 | `CallManager.kt` | Registry of live `Call`s keyed by a **monotonic counter**. All call control, snapshots, event dedupe, and `request_id` hand-off. Synchronized. |
-| `CallControlService.kt` | The `InCallService`. Turns Telecom callbacks into `incoming_call` / `call_state` events; suppresses transient and duplicate states. |
+| `CallControlService.kt` | The `InCallService`. Turns Telecom callbacks into `incoming_call` / `call_state` events, and owns **mute and audio routing** (both are InCallService operations, not `Call` ones). Bound only while calls exist, so audio commands answer `no_call` otherwise. |
+| `device/SimInfo.kt` | Active SIMs and the slot ↔ `PhoneAccountHandle` mapping for multi-SIM dialing. |
+| `device/NetworkMonitor.kt` | Per-SIM signal and service state → throttled `network` events. |
+| `device/BatteryMonitor.kt` | `ACTION_BATTERY_CHANGED` → throttled `battery` events. |
+| `device/Permissions.kt` | Every runtime-permission and prerequisite check, including the dialer role and Doze exemption. |
+| `device/AudioRoutes.kt`, `NetworkTypes.kt`, `SignalLevels.kt`, `Throttle.kt` | Pure mappers and the event rate limiter. |
+| `messaging/SmsGateway.kt` | Outbound SMS and its `sms_status` events. |
+| `messaging/SmsReceiver.kt` | Inbound SMS → the `sms` event. Manifest-registered, `BROADCAST_SMS`-protected. |
+| `messaging/UssdRunner.kt` | One-shot USSD and its `ussd_result` event. |
+| `data/CallLogReader.kt`, `SmsInboxReader.kt`, `ContactsLookup.kt` | `recent_calls`, `recent_sms`, `lookup_contact`. |
 | `protocol/Protocol.kt` | Frame parsing and building, constants, error codes. Pure Kotlin + org.json. |
 | `protocol/CallStates.kt` | Telecom state → protocol state, including `DisconnectCause` → `BUSY`/`FAILED`. |
 | `call/CallTargets.kt` | Which call a command hits when `call_id` is omitted. |
@@ -99,9 +109,12 @@ Flow: UI → `GatewayService` → `GatewayClient` ⇄ Asterisk; inbound commands
 `Call` and `CallManager` access is single-threaded. `CallManager` is still synchronized because the
 `connected` snapshot is built from an OkHttp thread. Keep it that way.
 
-**What is unit-testable:** `protocol/` and `call/` are pure and covered (21 tests). `CallManager`,
-`CommandRouter` and the services need Robolectric or an instrumented test and have none — put new
-decision logic in the pure layer where it can be tested.
+**What is unit-testable:** `protocol/`, `call/`, and the mappers in `device/`, `data/` and
+`messaging/` are pure and covered (45 tests). Framework constants (`Call.STATE_*`,
+`CallAudioState.ROUTE_*`, `CallLog.Calls.*_TYPE`, SMS result codes) are compile-time ints, so they
+work in JVM tests even though android.jar's *methods* are stubs. `CallManager`, `CommandRouter`, the
+monitors and the services need Robolectric or an instrumented test and have none — **put new
+decision logic in the pure layer** where it can be tested.
 
 ## Protocol
 
@@ -119,6 +132,13 @@ decisions most likely to trip you up:
   call snapshot is the recovery mechanism; there is no queue.
 - **Retries are idempotent within a connection only.** The reply cache is cleared on reconnect, so
   a retry that crosses a reconnect can dial twice — the server should re-sync with `current_call`.
+- **Three commands finish after their reply**: `dial`, `sms_send` and `ussd` all reply `ok` at once
+  and report the real outcome in an event carrying `request_id`. This is what keeps the router
+  synchronous and the reply cache meaningful; follow the same pattern for anything new that waits.
+- **A SIM is identified by slot index (`"sim": 0`), never subscription id**, which is reassigned
+  when a SIM is swapped.
+- **Inbound SMS is the one event whose loss is unrecoverable** from the `connected` snapshot, so the
+  server re-reads `recent_sms` after a reconnect. Do not add a queue; the protocol does not have one.
 
 ## Runtime prerequisites on the device
 
@@ -127,35 +147,51 @@ decisions most likely to trip you up:
   the dashboard requests `RoleManager.ROLE_DIALER` and only falls back to the legacy intent below Q.
   Role eligibility is why `MainActivity` carries `ACTION_DIAL` intent-filters.
 - Battery-optimization exemption ("Disable doze") to keep the socket alive.
-- `CALL_PHONE`, `READ_PHONE_STATE`, `READ_CALL_LOG` and (API 33+) `POST_NOTIFICATIONS` are
-  requested at first launch.
+- Runtime permissions are requested at first launch, listed in one place in
+  `device/Permissions.kt`: `CALL_PHONE`, `READ_PHONE_STATE`, `READ_PHONE_NUMBERS`, `READ_CALL_LOG`,
+  `READ_CONTACTS`, `SEND_SMS`, `RECEIVE_SMS`, `READ_SMS`, and `POST_NOTIFICATIONS` on API 33+.
+  **SMS and call-log permissions are restricted groups** — a sideloaded build can hold them, but a
+  Play-distributed build would need a policy declaration. Every gated call checks first and replies
+  `permission_denied`; nothing throws at the remote caller.
 - `CHANGE_NETWORK_STATE` is declared solely to satisfy the API 34+ prerequisite for a
   `connectedDevice` foreground service; without a prerequisite permission `startForeground` throws.
 - `allowBackup="false"` — the auth token lives in SharedPreferences and should not leave the device
   in a backup.
 
-## Roadmap
+## Roadmap — all three phases implemented
 
-- **Phase 1 — core gateway: implemented.** WebSocket client, bearer auth, heartbeat, dial, answer,
-  reject, hangup, DTMF, caller ID, call-state events, `current_call` (plus `battery` and `version`).
-  This is the surface the Asterisk server should be built against first.
-- **Phase 2 — device status:** signal strength, operator, SIM info, device info, audio routing
-  (`hold`, `resume`, `mute`, `speaker`), `network` / `health` events.
-- **Phase 3 — extended:** SMS, USSD, contacts, call logs, multi-SIM, call waiting.
+- **Phase 1 — core gateway.** WebSocket client, bearer auth, heartbeat, dial, answer, reject,
+  hangup, DTMF, caller ID, call-state events, `current_call`.
+- **Phase 2 — device status.** `sim_info`, `network` (operator, generation, dBm, 0-4 level,
+  roaming), `battery` as both command and event, device info on `version` and `connected`,
+  `health`, `config`, and audio control: `hold`, `resume`, `mute`, `audio_route` / `speaker`.
+- **Phase 3 — extended.** `sms_send` + inbound `sms`, `recent_sms`, `ussd`, `lookup_contact`,
+  `recent_calls`, multi-SIM via the `sim` argument, and call waiting as concurrent-call handling.
 
-Deferred commands are rejected with `unknown_command`, not silently ignored.
+Unknown commands are rejected with `unknown_command`; things the platform cannot do answer
+`not_supported` rather than failing silently — see PROTOCOL.md §10 for what those are and why
+(IMEI/ICCID, interactive USSD menus, toggling network call waiting, cell location).
 
 ## Known limitations
 
-- **Nothing has been verified on a physical device.** Specifically unchecked: that the dialer role
-  can actually be granted, that plain `ws://` connects, that `startForeground` succeeds on API 34+,
-  and dialing on a dual-SIM handset.
+- **Nothing has been verified on a physical device.** Unchecked: that the dialer role can be
+  granted, that plain `ws://` connects, that `startForeground` succeeds on API 34+, dual-SIM
+  dialing, multi-digit DTMF pacing, SMS send/receive, USSD, and whether the restricted SMS and
+  call-log permissions can be granted for this install method.
 - **No dial pad and no in-call UI.** The manifest qualifies for the role, but Android's guidance for
   `ROLE_DIALER` also expects incoming and ongoing call UIs; an inbound call currently shows nothing
   from this app. This is the strongest argument for the spec's "modify an existing dialer" route.
 - Cleartext traffic is permitted **app-wide** (`res/xml/network_security_config.xml`) for LAN
   `ws://`. Narrow it to a domain-config if the server is ever reachable off-LAN.
-- `STATE_SELECT_PHONE_ACCOUNT` (dual-SIM with no default) is reported but cannot be resolved — the
-  call stalls until a default SIM is set in Android settings. Multi-SIM is Phase 3.
+- **Slot-to-SIM dialing needs API 30+** (`TelephonyManager.getSubscriptionId(handle)`); below that
+  an explicit `sim` is answered with `not_supported`. The handle's `id` string is deliberately not
+  parsed — its format is vendor-specific.
+- DTMF digits are played with no tone duration or inter-digit gap. If an IVR misses them, pace them
+  through the handler rather than looping tighter.
+- `audio_route` should be sent **after** the call reaches `CONNECTED`; Telecom can override a route
+  requested earlier.
+- **`sms_status: delivered` only means a status report arrived for every part**, not that delivery
+  succeeded — the real outcome is in the delivery PDU, which is deliberately not parsed (that keeps
+  the PendingIntents immutable). Many carriers send no report at all, so treat `sent` as the
+  operational signal.
 - The service does not start on boot; it must be started once from the dashboard.
-- `READ_CALL_LOG` is requested but unused until `recent_calls` lands.
