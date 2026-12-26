@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.sp
 
 /** Theme colours for a [Severity]; the pure layer deliberately does not name colours itself. */
 @Composable
-private fun containerFor(severity: Severity): Color = when (severity) {
+internal fun containerFor(severity: Severity): Color = when (severity) {
     Severity.OK -> MaterialTheme.colorScheme.secondaryContainer
     Severity.WARN -> MaterialTheme.colorScheme.tertiaryContainer
     Severity.ERROR -> MaterialTheme.colorScheme.errorContainer

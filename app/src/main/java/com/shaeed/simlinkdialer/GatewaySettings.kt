@@ -22,9 +22,14 @@ class GatewaySettings(context: Context) {
         set(value) = prefs.edit().putString(KEY_TOKEN, value.trim()).apply()
 
     /**
-     * Whether raw wire frames are written to the in-app log. Off by default: a frame carries caller
+     * Whether the in-app log *displays* raw wire frames. Off by default: a frame carries caller
      * numbers, SMS bodies and contact names, and the dashboard is usually left open beside the
-     * handset. Structural summaries are logged either way — see [com.shaeed.simlinkdialer.protocol.FrameLog].
+     * handset.
+     *
+     * Display only. Every frame line is stored both ways — summary and raw — so turning this off
+     * hides the frames logged while it was on, instead of leaving them exposed, and **Copy**
+     * exports the summaries whatever this says. See [com.shaeed.simlinkdialer.LogBuffer] and
+     * [com.shaeed.simlinkdialer.protocol.FrameLog].
      */
     var logRawFrames: Boolean
         get() = prefs.getBoolean(KEY_RAW_FRAMES, false)

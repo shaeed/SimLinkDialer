@@ -28,6 +28,13 @@ class NetworkMonitor(
     private val simInfo: SimInfo,
     private val emit: (JSONObject) -> Unit,
     private val log: (String) -> Unit,
+    /**
+     * Every reading, before the throttle. The throttle protects the socket; the dashboard wants
+     * the live value, and a minute-old bar count on screen looks like a hung app.
+     */
+    private val publish: (SimStatus) -> Unit = {},
+    /** The slots that currently exist, so the dashboard can drop one that has been pulled. */
+    private val publishSlots: (List<Int>) -> Unit = {},
 ) {
 
     private val executor: Executor = ContextCompat.getMainExecutor(context)
@@ -83,7 +90,11 @@ class NetworkMonitor(
         }
     }
 
+    private fun labelFor(slot: Int): String =
+        simInfo.sims().firstOrNull { it.slot == slot }?.displayName.orEmpty()
+
     private fun registerAll() {
+        publishSlots(simInfo.sims().map { it.slot })
         simInfo.sims().forEach { sim ->
             val telephony = telephonyFor(sim.subscriptionId) ?: return@forEach
             throttles.getOrPut(sim.slot) { Throttle(NETWORK_MIN_INTERVAL_MS) }
@@ -142,6 +153,7 @@ class NetworkMonitor(
         lastDbm[slot] = dbm
         lastLevel[slot] = level
         val payload = snapshot(slot)
+        SimStatus.from(payload, labelFor(slot))?.let(publish)
         // The throttle key omits the raw dBm: only a level or identity change is worth a frame.
         val key = listOf(
             slot,

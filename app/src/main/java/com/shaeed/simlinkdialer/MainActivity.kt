@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -27,7 +29,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,7 +48,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -65,6 +70,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -82,7 +89,11 @@ import com.shaeed.simlinkdialer.ui.FixAction
 import com.shaeed.simlinkdialer.ui.GatewayPresentation
 import com.shaeed.simlinkdialer.ui.LinkStatusCard
 import com.shaeed.simlinkdialer.ui.Prerequisites
+import com.shaeed.simlinkdialer.ui.AudioAlertCard
+import com.shaeed.simlinkdialer.ui.CallsCard
+import com.shaeed.simlinkdialer.ui.DeviceCard
 import com.shaeed.simlinkdialer.ui.SetupChecklistCard
+import com.shaeed.simlinkdialer.ui.StatusPresentation
 import com.shaeed.simlinkdialer.ui.theme.SimLinkDialerTheme
 import kotlinx.coroutines.delay
 
@@ -242,10 +253,22 @@ fun GatewayDashboard(
 
     val link by GatewayState.link.collectAsState()
     val serviceRunning by GatewayState.serviceRunning.collectAsState()
+    val calls by GatewayState.calls.collectAsState()
+    val audio by GatewayState.audio.collectAsState()
+    val sims by GatewayState.sims.collectAsState()
+    val battery by GatewayState.battery.collectAsState()
+
+    // Every piece of state lives out here, not inside a tab: anything remembered in a branch of
+    // the `when` below is thrown away the moment another tab is chosen, which would silently
+    // discard a half-typed URL or token.
+    var tab by rememberSaveable { mutableIntStateOf(TAB_STATUS) }
+    var logFilter by rememberSaveable { mutableStateOf(StatusPresentation.LogFilter.ALL) }
 
     val logs by LogBuffer.logs.collectAsState()
+    val visibleLogs = remember(logs, logFilter) { StatusPresentation.filter(logs, logFilter) }
     val listState = rememberLazyListState()
     var following by remember { mutableStateOf(true) }
+    val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -320,8 +343,10 @@ fun GatewayDashboard(
             if (!scrolling && isAtEnd(listState)) following = true
         }
     }
-    LaunchedEffect(logs.lastOrNull()?.id, following) {
-        if (following && logs.isNotEmpty()) listState.scrollToItem(logs.size - 1)
+    // Keyed on the *filtered* list: with a filter on, the newest line overall is often not shown,
+    // and following the unfiltered tail would scroll to an index that is not there.
+    LaunchedEffect(visibleLogs.lastOrNull()?.id, visibleLogs.size, following) {
+        if (following && visibleLogs.isNotEmpty()) listState.scrollToItem(visibleLogs.size - 1)
     }
 
     val action = GatewayPresentation.primaryAction(
@@ -342,6 +367,9 @@ fun GatewayDashboard(
         urlError = (url as? ServerUrl.Result.Invalid)?.reason
         tokenError = AuthToken.reason(token)
         if (url !is ServerUrl.Result.Valid || tokenError != null) {
+            // The highlighted field is on the Settings tab, so from Status the message would be
+            // the only visible sign and the actual error would be behind a tab nobody opened.
+            tab = TAB_SETTINGS
             LogBuffer.append("NOT STARTED — fix the highlighted field first")
             return
         }
@@ -408,173 +436,336 @@ fun GatewayDashboard(
         )
     }
 
+    val primaryButtons: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = { startGateway() },
+                modifier = Modifier.weight(2f),
+            ) {
+                Text(action.label, fontSize = 13.sp)
+            }
+
+            OutlinedButton(
+                enabled = action.stopEnabled,
+                onClick = {
+                    // Stopping with a call up strands it: there is no in-call UI to end it with.
+                    if (CallManager.snapshot().isNotEmpty()) {
+                        confirmStop = true
+                    } else {
+                        stopGateway()
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Stop", fontSize = 13.sp)
+            }
+        }
+    }
+
+    // A landscape phone has barely 390dp of height, and a title bar plus a pinned card used to
+    // take well over half of it, leaving the log pane a few pixels tall. The title says nothing
+    // the launcher icon has not already said, so it is the first thing to go when height is short.
+    // The window's own height, not Configuration.screenHeightDp, which is the display and so is
+    // wrong in split screen and in a freeform window.
+    val windowHeight = with(LocalDensity.current) {
+        LocalWindowInfo.current.containerSize.height.toDp()
+    }
+    val shortViewport = windowHeight < SHORT_VIEWPORT_HEIGHT
+    val pinnedMaxHeight = windowHeight * PINNED_MAX_FRACTION
+
     Scaffold(
-        topBar = { TopAppBar(title = { Text("SimLink Gateway") }) },
+        topBar = {
+            if (!shortViewport) TopAppBar(title = { Text("SimLink Gateway") })
+        },
     ) { paddingValues ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .imePadding()
-                // The cards and the fields together overflow a small screen, and in landscape they
-                // overflow any screen. The log below therefore has a fixed height: a LazyColumn
-                // inside a scrollable Column would be measured with infinite height and crash.
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .imePadding(),
         ) {
-            // Shown for a number waiting to be dialled, and for as long as a call placed here is
-            // up — the call outlives the activity, and this is the only way to end it. A live call
-            // wins over a newly arrived number, since only the call has an End call button.
+            // Pinned above the tabs, not inside one.
+            //
+            // The audio alert is the failure nothing else reports, and the dial card owns the only
+            // way to end a call placed by hand — and its LaunchedEffect is what resolves that
+            // call's id, so inside a tab, switching away mid-dial would leave End call disabled
+            // for good.
             val localCall by LocalDialer.localCall.collectAsState()
             val cardNumber = localCall?.number ?: dialNumber
-            if (cardNumber != null) {
-                HandsetDialCard(
-                    number = cardNumber,
-                    localCall = localCall,
-                    onDismiss = onDialDismissed.takeIf { localCall == null },
-                )
-            }
+            val audioAlert = StatusPresentation.audioAlert(calls, audio)
 
-            LinkStatusCard(
-                card = GatewayPresentation.linkCard(
-                    state = link,
-                    serviceRunning = serviceRunning,
-                    nowUptimeMs = nowUptimeMs,
-                    dialerRole = prerequisites.dialerRole,
-                ),
-            )
-
-            SetupChecklistCard(
-                rows = checklist,
-                expanded = checklistExpanded,
-                onExpandedChange = { expandOverride = it },
-                onFix = { applyFix(it) },
-            )
-
-            OutlinedTextField(
-                value = serverUrl,
-                onValueChange = {
-                    serverUrl = it
-                    urlError = null
-                },
-                label = { Text("Asterisk WebSocket URL") },
-                isError = urlError != null,
-                supportingText = urlError?.let { { Text(it) } },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            OutlinedTextField(
-                value = authToken,
-                onValueChange = {
-                    authToken = it
-                    tokenError = null
-                },
-                label = { Text("Auth token (sent as Bearer)") },
-                isError = tokenError != null,
-                supportingText = tokenError?.let { { Text(it) } },
-                visualTransformation = if (showToken) {
-                    VisualTransformation.None
-                } else {
-                    PasswordVisualTransformation()
-                },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                trailingIcon = {
-                    TextButton(onClick = { showToken = !showToken }) {
-                        Text(if (showToken) "Hide" else "Show", fontSize = 12.sp)
+            if (audioAlert != null || cardNumber != null) {
+                val alert: @Composable () -> Unit = { audioAlert?.let { AudioAlertCard(it) } }
+                val dialCard: @Composable () -> Unit = {
+                    if (cardNumber != null) {
+                        HandsetDialCard(
+                            number = cardNumber,
+                            localCall = localCall,
+                            onDismiss = onDialDismissed.takeIf { localCall == null },
+                        )
                     }
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    onClick = { startGateway() },
-                    modifier = Modifier.weight(2f),
-                ) {
-                    Text(action.label, fontSize = 13.sp)
                 }
+                val pinnedPadding = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)
 
-                OutlinedButton(
-                    enabled = action.stopEnabled,
-                    onClick = {
-                        // Stopping with a call up strands it: there is no in-call UI to end it with.
-                        if (CallManager.snapshot().isNotEmpty()) {
-                            confirmStop = true
-                        } else {
-                            stopGateway()
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Stop", fontSize = 13.sp)
+                if (shortViewport) {
+                    // Side by side, because stacked they do not fit: on a landscape phone the
+                    // alert plus the dial card run past any cap that still leaves the tab below
+                    // usable, and the first thing to fall off the bottom is **End call** — the
+                    // only way to hang up a call placed at the handset. The cap and the scroll
+                    // stay as a backstop for a very short window.
+                    Row(
+                        modifier = pinnedPadding
+                            .heightIn(max = pinnedMaxHeight)
+                            .verticalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (audioAlert != null) Box(Modifier.weight(1f)) { alert() }
+                        if (cardNumber != null) Box(Modifier.weight(1f)) { dialCard() }
+                    }
+                } else {
+                    // Portrait has the room, and is uncapped on purpose: clipping End call to
+                    // save a few pixels of log would be the worse trade by far.
+                    Column(
+                        modifier = pinnedPadding,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        alert()
+                        dialCard()
+                    }
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(text = "Live log", style = MaterialTheme.typography.titleMedium)
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Raw frames", fontSize = 12.sp)
-                    Switch(
-                        checked = showRawFrames,
-                        onCheckedChange = {
-                            showRawFrames = it
-                            settings.logRawFrames = it
-                            LogBuffer.append(
-                                if (it) {
-                                    "Raw frames ON — numbers and message text will appear below"
-                                } else {
-                                    "Raw frames OFF"
+            PrimaryTabRow(selectedTabIndex = tab) {
+                TAB_TITLES.forEachIndexed { index, title ->
+                    Tab(
+                        selected = tab == index,
+                        onClick = { tab = index },
+                        text = { Text(title, fontSize = 13.sp) },
+                    )
+                }
+            }
+
+            Box(modifier = Modifier.weight(1f)) {
+                when (tab) {
+                    TAB_STATUS -> Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        LinkStatusCard(
+                            card = GatewayPresentation.linkCard(
+                                state = link,
+                                serviceRunning = serviceRunning,
+                                nowUptimeMs = nowUptimeMs,
+                                dialerRole = prerequisites.dialerRole,
+                            ),
+                        )
+
+                        SetupChecklistCard(
+                            rows = checklist,
+                            expanded = checklistExpanded,
+                            onExpandedChange = { expandOverride = it },
+                            onFix = { applyFix(it) },
+                        )
+
+                        primaryButtons()
+
+                        CallsCard(
+                            rows = StatusPresentation.callRows(calls),
+                            summary = StatusPresentation.callsSummary(calls),
+                        )
+
+                        DeviceCard(
+                            rows = StatusPresentation.simRows(
+                                sims = sims.values.toList(),
+                                // READ_PHONE_STATE specifically: it is what gates SimInfo and
+                                // NetworkMonitor. A missing CALL_PHONE breaks dialling, not this.
+                                hasPhoneState = PHONE_STATE !in prerequisites.missingPermissions,
+                                serviceRunning = serviceRunning,
+                            ) + StatusPresentation.batteryRow(battery) +
+                                StatusPresentation.audioRow(audio),
+                        )
+                    }
+
+                    TAB_SETTINGS -> Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = serverUrl,
+                            onValueChange = {
+                                serverUrl = it
+                                urlError = null
+                            },
+                            label = { Text("Asterisk WebSocket URL") },
+                            isError = urlError != null,
+                            supportingText = urlError?.let { { Text(it) } },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        OutlinedTextField(
+                            value = authToken,
+                            onValueChange = {
+                                authToken = it
+                                tokenError = null
+                            },
+                            label = { Text("Auth token (sent as Bearer)") },
+                            isError = tokenError != null,
+                            supportingText = tokenError?.let { { Text(it) } },
+                            visualTransformation = if (showToken) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            trailingIcon = {
+                                TextButton(onClick = { showToken = !showToken }) {
+                                    Text(if (showToken) "Hide" else "Show", fontSize = 12.sp)
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        primaryButtons()
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Raw frames in the log", fontSize = 13.sp)
+                                Text(
+                                    "Shows whole numbers and message text",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            Switch(
+                                checked = showRawFrames,
+                                onCheckedChange = {
+                                    showRawFrames = it
+                                    settings.logRawFrames = it
+                                    LogBuffer.append(if (it) "Raw frames ON" else "Raw frames OFF")
                                 },
                             )
-                        },
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
-                    TextButton(
-                        onClick = {
-                            LogBuffer.clear()
-                            following = true
-                        },
-                    ) {
-                        Text("Clear log", fontSize = 12.sp)
+                        }
                     }
-                }
-            }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(LOG_HEIGHT)
-                    .background(Color(0xFF1E1E1E), shape = RoundedCornerShape(8.dp))
-                    .padding(8.dp),
-            ) {
-                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                    items(logs, key = { it.id }) { line ->
-                        Text(
-                            text = line.text,
-                            color = Color(0xFF00FF00),
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(vertical = 2.dp),
-                        )
+                    else -> Column(
+                        // No outer scroll here, so the log can take the rest of the height
+                        // instead of the fixed box it needed when the whole page scrolled.
+                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            StatusPresentation.LogFilter.entries.forEach { option ->
+                                FilterChip(
+                                    selected = logFilter == option,
+                                    onClick = { logFilter = option },
+                                    label = {
+                                        Text(
+                                            StatusPresentation.filterLabel(option),
+                                            fontSize = 12.sp,
+                                        )
+                                    },
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        // Always the summaries, never the raw frames — see
+                                        // StatusPresentation.exportText.
+                                        clipboard?.setPrimaryClip(
+                                            ClipData.newPlainText(
+                                                "SimLink log",
+                                                StatusPresentation.exportText(visibleLogs),
+                                            ),
+                                        )
+                                        LogBuffer.append(
+                                            "Log copied (${visibleLogs.size} lines, redacted)",
+                                        )
+                                    },
+                                ) { Text("Copy", fontSize = 12.sp) }
+                                TextButton(
+                                    onClick = {
+                                        LogBuffer.clear()
+                                        following = true
+                                    },
+                                ) { Text("Clear", fontSize = 12.sp) }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .background(Color(0xFF1E1E1E), shape = RoundedCornerShape(8.dp))
+                                .padding(8.dp),
+                        ) {
+                            // An empty pane under a filter reads as a broken screen; under
+                            // Problems, "nothing matched" is the good news and worth saying.
+                            if (visibleLogs.isEmpty()) {
+                                Text(
+                                    text = if (logs.isEmpty()) {
+                                        "The log is empty"
+                                    } else {
+                                        "Nothing matches ${StatusPresentation.filterLabel(logFilter)}"
+                                    },
+                                    color = Color(0xFF00AA00),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                                items(visibleLogs, key = { it.id }) { line ->
+                                    Text(
+                                        // The switch chooses what is displayed; both forms are
+                                        // kept on the line, so turning it off hides the raw text
+                                        // again instead of leaving old lines raw forever.
+                                        text = if (showRawFrames) line.raw ?: line.text else line.text,
+                                        color = Color(0xFF00FF00),
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        modifier = Modifier.padding(vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
 }
+
+/** Backstop for the side-by-side pinned row on a short viewport. Portrait is uncapped. */
+private const val PINNED_MAX_FRACTION = 0.36f
+
+/** Below this height the title bar is dropped; a landscape phone is about 390dp. */
+private val SHORT_VIEWPORT_HEIGHT = 480.dp
+
+/** Short name, as [com.shaeed.simlinkdialer.device.Permissions.missing] reports them. */
+private const val PHONE_STATE = "READ_PHONE_STATE"
+
+private const val TAB_STATUS = 0
+private const val TAB_SETTINGS = 1
+private val TAB_TITLES = listOf("Status", "Settings", "Log")
 
 /** Read together, because the checklist shows them together. */
 private fun readPrerequisites(context: Context, permissionsBlocked: Boolean) = Prerequisites(
@@ -583,8 +774,6 @@ private fun readPrerequisites(context: Context, permissionsBlocked: Boolean) = P
     missingPermissions = Permissions.missing(context),
     permissionsBlocked = permissionsBlocked,
 )
-
-private val LOG_HEIGHT = 260.dp
 
 /**
  * What the app does with a `tel:` intent while it has no dial pad: show the number, and offer to

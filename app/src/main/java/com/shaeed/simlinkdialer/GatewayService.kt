@@ -71,8 +71,14 @@ class GatewayService : Service() {
             simInfo = simInfo,
             emit = { emit(Protocol.Event.NETWORK, it) },
             log = ::log,
+            publish = GatewayState::onSimStatus,
+            publishSlots = GatewayState::onSimSlots,
         )
-        batteryMonitor = BatteryMonitor(this) { emit(Protocol.Event.BATTERY, it) }
+        batteryMonitor = BatteryMonitor(
+            context = this,
+            emit = { emit(Protocol.Event.BATTERY, it) },
+            publish = GatewayState::onBattery,
+        )
         smsGateway = SmsGateway(this, simInfo, ::emitEvent, ::log)
         ussdRunner = UssdRunner(this, simInfo, handler, ::emitEvent, ::log)
 
@@ -93,6 +99,7 @@ class GatewayService : Service() {
             settings = settings,
             handler = handler,
             log = ::log,
+            logFrame = LogBuffer::appendFrame,
             helloFrame = ::helloFrame,
             onOpened = ::onLinkOpened,
             onCommand = ::onCommand,
@@ -174,7 +181,7 @@ class GatewayService : Service() {
     private fun onCommand(command: Protocol.Inbound.Command) {
         val reply = router.handle(command)
         if (reply != null && !client.send(reply)) {
-            log("REPLY DROPPED (link down): ${client.frameLogText(reply.toString())}")
+            LogBuffer.appendFrame("REPLY DROPPED (link down): ", reply.toString())
         }
     }
 
@@ -333,7 +340,7 @@ class GatewayService : Service() {
                 // lines, so logging them would quietly evict everything worth reading; filtering
                 // them at display time would not, because they would already have done the damage.
                 if (event != Protocol.Event.HEARTBEAT) {
-                    service.log("SENT: ${service.client.frameLogText(frame.toString())}")
+                    LogBuffer.appendFrame("SENT: ", frame.toString())
                 }
             } else {
                 service.log("EVENT DROPPED (link down): $event")

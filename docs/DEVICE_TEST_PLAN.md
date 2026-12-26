@@ -67,14 +67,15 @@ Fill this in before you start; a carrier or OEM quirk looks exactly like an app 
 ```bash
 adb devices                      # confirm the phone is attached and authorised
 adb logcat -b crash              # the ONLY Logcat the app produces; everything else goes to the
-                                 # in-app log panel, not Logcat
+                                 # in-app Log tab, not Logcat
 adb logcat -s Telecom:V          # useful when a call state looks wrong
 ```
 
 > **The in-app log summarises frames.** It shows `cmd`, `event`, `id`, `status` and the like, and
 > hides numbers, message text and contact names. When a test asks you to read a frame's contents
-> from the phone, turn on the **Raw frames** switch beside "Live log" first — or just read
-> `harness.jsonl`, which always has the whole frame.
+> from the phone, turn on **Raw frames** on the **Settings** tab first — or just read
+> `harness.jsonl`, which always has the whole frame. The switch only changes what is *displayed*:
+> **Copy** on the Log tab always exports the redacted summaries.
 
 ### 0.5 Build and install
 
@@ -128,14 +129,16 @@ pip install websockets==17.4
 python tools/gateway_harness.py --token secret123 --log harness.jsonl
 ```
 
-Then on the phone: set **Asterisk WebSocket URL** to `ws://<PC LAN IP>:8080/ws`, set **Auth token**
-to `secret123`, and tap the primary button (**Start gateway**, or **Apply & reconnect** once you
+Then on the phone, **on the Settings tab**: set **Asterisk WebSocket URL** to
+`ws://<PC LAN IP>:8080/ws`, set **Auth token** to `secret123`, and tap the primary button (**Start gateway**, or **Apply & reconnect** once you
 have edited the fields).
 
 > **The primary button is labelled by state** (`P1-UI-19`): **Start gateway** when the service is
 > stopped, **Reconnect** when it is up, **Retry now** while it is backing off, and
 > **Apply & reconnect** when the URL or token field has been edited. Where a step below says
-> "tap **Start / reconnect**", tap that button under whatever label it currently shows.
+> "tap **Start / reconnect**", tap that button under whatever label it currently shows. It is on
+> **both** the Status and Settings tabs, so a step that edits a field and one that only starts the
+> service can each stay where it is.
 
 
 - Find the PC's LAN IP with `ipconfig` (Windows) or `ip addr` (Linux).
@@ -259,7 +262,7 @@ Do: on the **Setup** card, tap **Disable doze** on the battery row, allow. Verif
 the dashboard the row reads `OK / Exempt` (it re-reads on resume).
 
 **P1-UI-05 — Clear log**
-Do: tap **Clear log**. Pass: panel empties; the link is untouched.
+Do: on the **Log** tab, tap **Clear**. Pass: panel empties; the link is untouched.
 
 **P1-UI-05b — The log follows the tail, and lets go when you scroll**
 Do: leave the gateway running for ~1 h, past the 200-line cap (heartbeats are not logged, so this
@@ -294,13 +297,13 @@ returns. Pass: it never says Connected while the link is down. *This is the fix 
 behaviour, where the text was written only on connect and then never again.*
 
 **P1-UI-12 — A bad URL is refused, not persisted**
-Do: replace the URL with `not a url`, tap the primary button. Expect: the field turns red with a
+Do: on the **Settings** tab, replace the URL with `not a url`, tap the primary button. Expect: the field turns red with a
 reason, the in-app log says `NOT STARTED — fix the highlighted field first`, and the service is not
 started or restarted. Force-stop and reopen: the previous good URL is still there. Pass: no crash,
 nothing saved. Repeat with `http://host/ws`, `ws://`, and an empty field.
 
 **P1-UI-13 — A token OkHttp cannot send is refused**
-Do: paste a token containing an emoji or an accented letter, tap the primary button. Expect: the
+Do: on the **Settings** tab, paste a token containing an emoji or an accented letter, tap the primary button. Expect: the
 token field errors; nothing is saved or started. Pass: no crash. *Like P1-UI-12, this used to throw
 inside the service, which `START_STICKY` then restarted onto the same stored value.*
 Then: paste a token with **leading or trailing whitespace or a newline** — the usual result of
@@ -335,7 +338,7 @@ and no `request_id` on any frame.
 Do: with the switch off, exercise an inbound SMS, a `dial`, an `sms_send` and a `ussd`. Expect: the
 in-app log shows `event=sms (+N hidden)`, `DIAL ***210`, `SMS QUEUED to ***210` and
 `USSD SENT (6 chars, …)` — no number, no message text, and no USSD string (a recharge code carries a
-PIN). Turn **Raw frames** on and repeat. Pass: whole frames appear only with the switch on, the
+PIN). Turn **Raw frames** on (Settings tab) and repeat. Pass: whole frames appear only with the switch on, the
 USSD code stays hidden either way, and the setting survives a restart.
 
 **P1-UI-17 — The link status card**
@@ -371,11 +374,82 @@ Expect: a dialog warning that the call would be left with no way to end it. Tap 
 nothing happens. Tap **Stop** again, then **Stop anyway** → the service stops.
 Pass: the dialog appears, and only appears when a call is up.
 
-**P1-UI-21 — The page scrolls, in both orientations**
-Do: rotate to landscape with the Setup card expanded. Expect: the page scrolls to reach the fields,
-buttons and log; nothing is clipped beyond reach and the app does not crash. Do: tap into the URL
-field in portrait. Expect: the keyboard does not cover the field or the buttons.
+**P1-UI-21 — Every tab scrolls, in both orientations**
+Do: rotate to landscape with the Setup card expanded. Expect: Status and Settings scroll to reach
+everything; nothing is clipped beyond reach and the app does not crash. Do: tap into the URL field
+on Settings in portrait. Expect: the keyboard does not cover the field or the buttons.
 Pass: both, in both orientations.
+
+### 1.2b The tabs, the device panel and the audio alert (UI phase 2)
+
+**P1-UI-22 — The tabs keep their state**
+Do: type a new URL and token on **Settings** without applying, switch to **Status**, back to
+**Settings**, then rotate. Expect: both edits are still there and the tab you were on comes back.
+Do: pick **Problems** on the Log tab, switch away and back. Pass: the filter is still Problems.
+*Anything remembered inside a tab is lost on switching; this is the test that catches it.*
+
+**P1-UI-23 — Validation from the Status tab is not invisible**
+Do: on Settings type `http://x` (a bad scheme), switch to **Status**, tap **Start gateway**.
+Pass: the app switches to Settings with the URL field flagged, rather than only logging a line on
+a tab where no field is visible.
+
+**P1-UI-24 — The calls panel**
+Do: with the gateway up, take an incoming call, answer it, and hang up.
+Expect: a row appears at RINGING and tracks `CONNECTED`, then either shows `DISCONNECTED` or
+disappears as Telecom removes the call — both are correct, since the row follows the live call
+list. The heading counts
+("1 call"), the number is **redacted** (`***210`), and the row names the direction, call id and SIM
+slot. Do: put a second call through (call waiting). Pass: two rows, heading reads "2 calls".
+*Read-only by design: control belongs to Asterisk, and a second controller at the handset is how
+the server ends up believing a route it no longer holds.*
+
+**P1-UI-25 — The device panel follows the radio, not the socket**
+Do: with the gateway up, read the SIM row. Expect: slot, carrier, generation, bars and dBm, and
+`roaming` when roaming. Do: `adb shell dumpsys battery set level 98` (then `unplug`, then
+`set level 14`). Expect: the battery row follows **every** change, including ones too small to
+emit a `battery` event, and reads as an error at or below 15% unplugged. Run `adb shell dumpsys battery
+reset` afterwards. Pass: both, and the panel never sits on a stale value for a minute.
+
+**P1-UI-26 — SIM state says why it is empty**
+Do: revoke `READ_PHONE_STATE` (`adb shell pm revoke com.shaeed.simlinkdialer
+android.permission.READ_PHONE_STATE`) and reopen the dashboard. Expect: the SIM row reads
+*Needs the phone permission — see Setup*, not a blank panel. Do: grant it again and stop the
+gateway. Pass: the row reads *Start the gateway to read the radio*.
+
+**P1-UI-27 — The earpiece alert** *(needs real hardware — the emulator offers only the speaker)*
+Pre: a call is up and **CONNECTED**. Do: `route earpiece` at the harness prompt.
+Expect: a red banner pinned **above the tabs**: *Audio is on the earpiece — Asterisk cannot hear
+this call*. Do: route to a wired headset. Expect: the banner goes. Do: `mute on`. Expect
+*Call is muted* in the warning colour. Do: route to the speaker, unmuted. Expect
+*Audio is on the speaker*, also in the warning colour.
+Pass: all four, and nothing at all while the call is merely RINGING.
+*This is the one failure the server cannot detect for itself: link healthy, call up, no audio.*
+
+**P1-UI-28 — Stopping the gateway does not erase the call**
+Pre: a call is up. Do: tap **Stop**, confirm **Stop anyway**.
+Pass: the call row and the audio alert **stay** (Telecom does not care that the gateway stopped),
+while the SIM and battery rows fall back to *Start the gateway to read the radio* / *Unknown*.
+
+**P1-UI-29 — The log filters classify by prefix, not by words**
+Do: receive an SMS whose text contains the word "FAILED". Pick **Problems**.
+Pass: that line is **not** listed (it is somebody's message, not a gateway fault) but appears under
+**Frames**. Do: stop the harness and let the app retry. Pass: `WS ERROR` and `RECONNECTING` appear
+under Problems, and `EVENT DROPPED` does not.
+
+**P1-UI-30 — Copy never exports raw frames**
+Do: turn **Raw frames** on, let some frames land, turn it off, tap **Copy** on the Log tab and
+paste somewhere. Pass: the pasted text has the redacted summaries only — no whole numbers and no
+message text — even for the lines captured while the switch was on.
+
+**P1-UI-31 — Landscape with *both* cards pinned**
+Do: send a `tel:` intent, tap **Call**, and once the call is `CONNECTED` on the earpiece or speaker
+(so the audio alert is showing too) rotate to landscape and open the **Log** tab.
+Expect: the title bar is dropped, the two cards sit **side by side**, **End call** is fully visible
+and tappable, and the log pane still has usable height. Pass: all four. Then rotate back: portrait
+keeps the title bar and stacks the two cards, and both — **End call** included — must still be
+fully visible.
+*Stacked and capped, End call fell outside the cap — and it is the only way to hang up a call
+placed at the handset.*
 
 ### 1.3 Malformed and hostile input
 
@@ -993,12 +1067,12 @@ Also worth knowing while testing, and already documented:
 | Phase | Tests | Pass | Fail | Record | N/A |
 |---|---|---|---|---|---|
 | Gating (§0.9) | 6 | | | | |
-| Phase 1 — core gateway (§1) | 92 | | | | |
+| Phase 1 — core gateway (§1) | 102 | | | | |
 | Phase 2 — device & audio (§2) | 65 | | | | |
 | Phase 3 — SMS, USSD, SIM (§3) | 64 | | | | |
 | Cross-cutting (§4) | 9 | | | | |
 | Endurance & regression (§5) | 4 | | | | |
-| **Total** | **240** | | | | |
+| **Total** | **250** | | | | |
 
 ### Per-test log
 

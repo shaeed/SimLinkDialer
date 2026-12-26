@@ -7,6 +7,7 @@ import android.telecom.CallEndpoint
 import android.telecom.InCallService
 import androidx.annotation.RequiresApi
 import com.shaeed.simlinkdialer.device.AudioRoutes
+import com.shaeed.simlinkdialer.device.AudioStatus
 import com.shaeed.simlinkdialer.protocol.CallStates
 import com.shaeed.simlinkdialer.protocol.Protocol
 import org.json.JSONArray
@@ -37,8 +38,24 @@ class CallControlService : InCallService() {
 
     override fun onDestroy() {
         instance = null
+        // Telecom unbinds this service when the last call goes, so an empty list and a null route
+        // are the truth from here, not a guess. Without this the dashboard would keep the last
+        // call on screen forever.
+        GatewayState.onCalls(emptyList())
+        GatewayState.onAudio(null)
         super.onDestroy()
     }
+
+    /**
+     * The dashboard's copy of the call list. Separate from [emit] on purpose: that one suppresses
+     * silent states, unchanged repeats and anything after the terminal event, all of which are
+     * right for the wire and wrong for a screen.
+     */
+    private fun publishCalls() = GatewayState.onCalls(CallManager.snapshot())
+
+    private fun publishAudio() = GatewayState.onAudio(
+        currentAudioStateJson()?.let(AudioStatus::from),
+    )
 
     // ---- calls -----------------------------------------------------------------------------
 
@@ -61,10 +78,22 @@ class CallControlService : InCallService() {
             Protocol.Event.CALL_STATE
         }
         emit(id, state, event)
+        publishCalls()
 
         val callback = object : Call.Callback() {
             override fun onStateChanged(call: Call, state: Int) {
                 emit(id, state, Protocol.Event.CALL_STATE)
+                publishCalls()
+            }
+
+            /**
+             * Screen only — this sends no frame. Telecom often has no caller ID at the moment the
+             * call appears and fills it in a beat later; the protocol accepts that an
+             * `incoming_call` can carry an empty number, but a row reading "RINGING ·" does not
+             * tell the person at the handset anything.
+             */
+            override fun onDetailsChanged(call: Call, details: Call.Details) {
+                publishCalls()
             }
         }
         callbacks[call] = callback
@@ -81,6 +110,8 @@ class CallControlService : InCallService() {
             emit(id, Call.STATE_DISCONNECTED, Protocol.Event.CALL_STATE)
             CallManager.unregisterCall(call)
         }
+        // After unregisterCall, so the removed call is gone from the snapshot.
+        publishCalls()
     }
 
     /**
@@ -107,6 +138,7 @@ class CallControlService : InCallService() {
         super.onCallAudioStateChanged(audioState)
         if (usesEndpoints()) return
         muted = audioState.isMuted
+        publishAudio()
         GatewayService.emit(
             Protocol.Event.AUDIO_STATE,
             JSONObject()
@@ -123,12 +155,14 @@ class CallControlService : InCallService() {
     override fun onAvailableCallEndpointsChanged(availableEndpoints: List<CallEndpoint>) {
         super.onAvailableCallEndpointsChanged(availableEndpoints)
         this.availableEndpoints = availableEndpoints
+        publishAudio()
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     override fun onCallEndpointChanged(callEndpoint: CallEndpoint) {
         super.onCallEndpointChanged(callEndpoint)
         currentEndpoint = callEndpoint
+        publishAudio()
         GatewayService.emit(Protocol.Event.AUDIO_STATE, endpointJson())
     }
 
@@ -136,6 +170,7 @@ class CallControlService : InCallService() {
     override fun onMuteStateChanged(isMuted: Boolean) {
         super.onMuteStateChanged(isMuted)
         muted = isMuted
+        publishAudio()
         // Every audio_state frame carries the full picture, as PROTOCOL.md §8 promises: the server
         // reads `route` from it to confirm the hardware bridge is live.
         GatewayService.emit(Protocol.Event.AUDIO_STATE, endpointJson())

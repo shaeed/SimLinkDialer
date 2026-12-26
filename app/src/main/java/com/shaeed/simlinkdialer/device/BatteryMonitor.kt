@@ -15,6 +15,8 @@ import kotlin.math.abs
 class BatteryMonitor(
     private val context: Context,
     private val emit: (JSONObject) -> Unit,
+    /** Every reading, before the throttle and the 5-point gate — see [publish]'s use below. */
+    private val publish: (BatteryStatus) -> Unit = {},
 ) {
 
     private var lastLevel = Int.MIN_VALUE
@@ -30,6 +32,10 @@ class BatteryMonitor(
             val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
             val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                 status == BatteryManager.BATTERY_STATUS_FULL
+
+            // Published before the 5-point gate below, which exists to spare the socket: the
+            // screen should follow every point, and a reading stuck 4 points out reads as a bug.
+            publish(BatteryStatus(percent, charging))
 
             val levelMoved = lastLevel == Int.MIN_VALUE || abs(percent - lastLevel) >= LEVEL_STEP
             val chargingFlipped = charging != lastCharging

@@ -1,5 +1,6 @@
 package com.shaeed.simlinkdialer
 
+import com.shaeed.simlinkdialer.protocol.FrameLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,18 +22,34 @@ object LogBuffer {
      * @param id monotonic, and the reason this is not a plain string: the dashboard keys both its
      *   list items and its auto-scroll on the newest line, and timestamped text repeats — two
      *   identical heartbeat-related lines in the same second are ordinary.
+     * @param raw the whole frame, for lines that are one. Kept **beside** [text] rather than
+     *   instead of it, so the raw-frames switch is a display setting the person can turn on and
+     *   off over the same lines — and so a copied or shared log is always the redacted summary,
+     *   whatever the switch happened to be showing when each line landed.
      */
-    data class Line(val id: Long, val text: String)
+    data class Line(val id: Long, val text: String, val raw: String? = null)
 
     private val nextId = AtomicLong(1)
 
     private val _logs = MutableStateFlow<List<Line>>(emptyList())
     val logs: StateFlow<List<Line>> = _logs.asStateFlow()
 
-    fun append(message: String) {
+    fun append(message: String) = add(message, raw = null)
+
+    /**
+     * One frame, stored twice: the allowlisted summary and the frame itself.
+     *
+     * @param prefix "SENT: ", "RECV: " or a reason the frame never went out.
+     */
+    fun appendFrame(prefix: String, frame: String) =
+        add(prefix + FrameLog.summarize(frame), raw = prefix + frame)
+
+    private fun add(message: String, raw: String?) {
+        val stamp = "[${timeFormat.get()!!.format(Date())}] "
         val line = Line(
             id = nextId.getAndIncrement(),
-            text = "[${timeFormat.get()!!.format(Date())}] $message",
+            text = stamp + message,
+            raw = raw?.let { stamp + it },
         )
         _logs.update { current ->
             val next = current + line

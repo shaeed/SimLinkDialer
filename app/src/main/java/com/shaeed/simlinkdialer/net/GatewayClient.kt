@@ -3,7 +3,6 @@ package com.shaeed.simlinkdialer.net
 import android.os.Handler
 import android.os.SystemClock
 import com.shaeed.simlinkdialer.GatewaySettings
-import com.shaeed.simlinkdialer.protocol.FrameLog
 import com.shaeed.simlinkdialer.protocol.Protocol
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -31,6 +30,8 @@ class GatewayClient(
     private val settings: GatewaySettings,
     private val handler: Handler,
     private val log: (String) -> Unit,
+    /** `(prefix, frame)` — kept apart from [log] so the raw frame is stored, never formatted in. */
+    private val logFrame: (String, String) -> Unit,
     private val helloFrame: () -> JSONObject,
     private val onOpened: () -> Unit,
     private val onCommand: (Protocol.Inbound.Command) -> Unit,
@@ -121,9 +122,6 @@ class GatewayClient(
     }
 
     /** How a frame appears in the in-app log: structure always, contents only when asked for. */
-    fun frameLogText(frame: String): String =
-        if (settings.logRawFrames) frame else FrameLog.summarize(frame)
-
     private fun closeCurrent(reason: String) {
         open = false
         val previous = webSocket
@@ -190,7 +188,7 @@ class GatewayClient(
             // Sent straight from this thread, ahead of the `open` gate, so no event can precede it.
             val hello = helloFrame()
             webSocket.send(hello.toString())
-            log("SENT: ${frameLogText(hello.toString())}")
+            logFrame("SENT: ", hello.toString())
             open = true
             publish(LinkState.Connected(url))
             handler.post(onOpened)
@@ -198,7 +196,7 @@ class GatewayClient(
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (!current) return
-            log("RECV: ${frameLogText(text)}")
+            logFrame("RECV: ", text)
             when (val inbound = Protocol.parse(text)) {
                 is Protocol.Inbound.Command -> handler.post { onCommand(inbound) }
                 is Protocol.Inbound.Ignored -> log("IGNORED frame (${inbound.reason})")
