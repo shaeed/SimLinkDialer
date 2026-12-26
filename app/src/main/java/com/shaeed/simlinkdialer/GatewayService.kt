@@ -58,6 +58,7 @@ class GatewayService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        GatewayState.onServiceStarted()
         startedAtMillis = SystemClock.elapsedRealtime()
         settings = GatewaySettings(this)
         simInfo = SimInfo(this)
@@ -118,6 +119,9 @@ class GatewayService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        // Set here rather than left to the Idle that shutdown() publishes: that one is posted to
+        // the looper and arrives after `destroyed`, so the dashboard would stay on "Connected".
+        GatewayState.onServiceStopped()
         handler.removeCallbacksAndMessages(heartbeatToken)
         networkMonitor.stop()
         batteryMonitor.stop()
@@ -160,6 +164,10 @@ class GatewayService : Service() {
      * went on claiming "Connected to …" through every drop and every reconnect after the first.
      */
     private fun onLinkStateChanged(state: LinkState) {
+        // A state posted before onDestroy can arrive after it; letting it through would undo the
+        // Idle that onDestroy just set.
+        if (destroyed) return
+        GatewayState.onLinkState(state)
         updateNotification(LinkState.notificationText(state))
     }
 

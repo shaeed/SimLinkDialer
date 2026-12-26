@@ -154,9 +154,18 @@ class GatewayClient(
         } else {
             min(MAX_BACKOFF_MS, BASE_BACKOFF_MS shl (attempt - 1).coerceAtMost(6))
         }
+        // One deadline for both the state and the handler, so the dashboard's countdown cannot
+        // drift against the retry it is counting down to.
+        val retryAt = SystemClock.uptimeMillis() + delayMs
         log("RECONNECTING in ${delayMs / 1000}s (attempt $attempt)")
-        publish(if (credentialsRejected) LinkState.AuthRejected else LinkState.Retrying(attempt))
-        handler.postAtTime({ connect() }, reconnectToken, SystemClock.uptimeMillis() + delayMs)
+        publish(
+            if (credentialsRejected) {
+                LinkState.AuthRejected(retryAt)
+            } else {
+                LinkState.Retrying(attempt, retryAt)
+            },
+        )
+        handler.postAtTime({ connect() }, reconnectToken, retryAt)
     }
 
     private inner class Listener(

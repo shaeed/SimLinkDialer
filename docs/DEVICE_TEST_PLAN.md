@@ -106,7 +106,7 @@ adb shell pm grant com.shaeed.simlinkdialer android.permission.POST_NOTIFICATION
 > against `X-PERM-04`, do not work around it silently.
 
 **Revoking a runtime permission kills the app process.** Every permission-negative test therefore
-runs: revoke → reopen the app → tap **Start / reconnect** → wait for `connected` → send the command.
+runs: revoke → reopen the app → tap the primary button → wait for `connected` → send the command.
 
 ### 0.7 Dialer role and Doze
 
@@ -116,8 +116,10 @@ adb shell cmd role add-role-holder android.app.role.DIALER com.shaeed.simlinkdia
 adb shell dumpsys deviceidle whitelist +com.shaeed.simlinkdialer
 ```
 
-Prefer the in-app **Default dialer** button first — that is the path a user takes, and it is what
-`P1-UI-03` tests. The adb command is the fallback if the dialog never appears.
+Prefer the in-app route first — that is the path a user takes, and it is what `P1-UI-03` tests:
+the **Setup** card's dialer-role row has a **Default dialer** button, and its battery row a
+**Disable doze** one. Tap **Show** on that card if it is collapsed. The adb commands are the
+fallback if a dialog never appears.
 
 ### 0.8 Start the harness
 
@@ -127,7 +129,14 @@ python tools/gateway_harness.py --token secret123 --log harness.jsonl
 ```
 
 Then on the phone: set **Asterisk WebSocket URL** to `ws://<PC LAN IP>:8080/ws`, set **Auth token**
-to `secret123`, and tap **Start / reconnect**.
+to `secret123`, and tap the primary button (**Start gateway**, or **Apply & reconnect** once you
+have edited the fields).
+
+> **The primary button is labelled by state** (`P1-UI-19`): **Start gateway** when the service is
+> stopped, **Reconnect** when it is up, **Retry now** while it is backing off, and
+> **Apply & reconnect** when the URL or token field has been edited. Where a step below says
+> "tap **Start / reconnect**", tap that button under whatever label it currently shows.
+
 
 - Find the PC's LAN IP with `ipconfig` (Windows) or `ip addr` (Linux).
 - **Allow the port through the PC firewall**, or the phone's connection will simply time out.
@@ -163,7 +172,7 @@ Each test: **Pre** (preconditions) → **Do** (exact harness line or phone actio
 ### 1.1 Link and handshake
 
 **P1-LINK-01 — `connected` is the first frame**
-Pre: harness running, service stopped. Do: tap **Start / reconnect**.
+Pre: harness running, service stopped. Do: tap **Start gateway**.
 Expect: harness logs `upgrade: device_id=<uuid> protocol=2 auth=Bearer secret123`, then `connected`
 carrying `protocol_version: 2`, `app_version`, `device_id`, `sdk_int`, `manufacturer`, `model`,
 `android_release`, `calls: []`, `sims: [...]`. Pass: no WARN about the first frame.
@@ -207,7 +216,8 @@ Pass: link restored without touching the app.
 Do: airplane mode on 30 s, then off. Expect: as above. Pass: link restored.
 
 **P1-LINK-12 — No socket leak on repeated Start** *(regression)*
-Do: tap **Start / reconnect** 5 times, ~2 s apart. Expect: harness shows `open=1` throughout.
+Do: tap the primary button (**Reconnect** after the first tap) 5 times, ~2 s apart. Expect: harness
+shows `open=1` throughout.
 Pass: **no** "connections are open at once" WARN; exactly one `connected` per tap.
 
 **P1-LINK-13 — Wrong path is refused**
@@ -228,23 +238,25 @@ in the in-app log.
 Pre: fresh install. Do: launch. Expect: the runtime permission dialog(s). Pass: every denial is
 logged in the in-app panel as `PERMISSION DENIED: <name>`.
 Then relaunch. Expect: **no** second round of prompts — the unprompted request is once per install.
-Instead, while anything is ungranted, a **Grant permissions — missing …** button is shown. Tapping
-it re-requests; once the system stops offering a rationale ("don't ask again") the same button
-becomes **Open app settings**. Pass: the button appears, names what is missing, and disappears once
-everything is granted (it re-checks when the dashboard resumes).
+Instead the **Setup** card's permissions row lists what is missing and offers **Grant**. Tapping it
+re-requests; once the system stops offering a rationale ("don't ask again") that button becomes
+**App settings**. Pass: the row names what is missing and turns to `OK / All granted` once
+everything is granted (it re-reads when the dashboard resumes).
 
 **P1-UI-02 — Settings persist**
 Do: set URL and token, Start, force-stop the app, reopen. Expect: both fields still filled.
 Pass: no reversion to `ws://192.168.1.50:8080/ws`.
 
 **P1-UI-03 — Default dialer button**
-Do: tap **Default dialer**. Expect: the system role dialog; after accepting, in-app log says
-`Default dialer role granted`. Pass: dialog appears. *If it never appears, that is a finding — the
-app has no dial pad or in-call UI; see §6.*
+Do: on the **Setup** card (tap **Show** if collapsed), tap **Default dialer** on the dialer-role
+row. Expect: the system role dialog; after accepting, the in-app log says `Default dialer role
+granted` and the row turns to `OK / Held`. Pass: dialog appears and the row updates.
+*If it never appears, that is a finding — the app has no dial pad or in-call UI; see §6.*
 
 **P1-UI-04 — Doze button**
-Do: tap **Disable doze**, allow. Verify with
-`adb shell dumpsys deviceidle whitelist | grep simlinkdialer`. Pass: listed.
+Do: on the **Setup** card, tap **Disable doze** on the battery row, allow. Verify with
+`adb shell dumpsys deviceidle whitelist | grep simlinkdialer`. Pass: listed, and after returning to
+the dashboard the row reads `OK / Exempt` (it re-reads on resume).
 
 **P1-UI-05 — Clear log**
 Do: tap **Clear log**. Pass: panel empties; the link is untouched.
@@ -282,13 +294,13 @@ returns. Pass: it never says Connected while the link is down. *This is the fix 
 behaviour, where the text was written only on connect and then never again.*
 
 **P1-UI-12 — A bad URL is refused, not persisted**
-Do: replace the URL with `not a url`, tap **Start / reconnect**. Expect: the field turns red with a
+Do: replace the URL with `not a url`, tap the primary button. Expect: the field turns red with a
 reason, the in-app log says `NOT STARTED — fix the highlighted field first`, and the service is not
 started or restarted. Force-stop and reopen: the previous good URL is still there. Pass: no crash,
 nothing saved. Repeat with `http://host/ws`, `ws://`, and an empty field.
 
 **P1-UI-13 — A token OkHttp cannot send is refused**
-Do: paste a token containing an emoji or an accented letter, tap **Start / reconnect**. Expect: the
+Do: paste a token containing an emoji or an accented letter, tap the primary button. Expect: the
 token field errors; nothing is saved or started. Pass: no crash. *Like P1-UI-12, this used to throw
 inside the service, which `START_STICKY` then restarted onto the same stored value.*
 Then: paste a token with **leading or trailing whitespace or a newline** — the usual result of
@@ -297,7 +309,7 @@ connects; the harness sees the token without the whitespace.
 
 **P1-UI-14 — Stop**
 Do: with the link up, tap **Stop**. Expect: heartbeats cease, the harness sees the connection close,
-and the ongoing notification goes away. Do: tap **Start / reconnect**. Pass: the link comes back and
+and the ongoing notification goes away. Do: tap **Start gateway**. Pass: the link comes back and
 the harness logs `connected` as the first frame of the new connection.
 
 **P1-UI-15 — A `tel:` intent is no longer swallowed**
@@ -325,6 +337,45 @@ in-app log shows `event=sms (+N hidden)`, `DIAL ***210`, `SMS QUEUED to ***210` 
 `USSD SENT (6 chars, …)` — no number, no message text, and no USSD string (a recharge code carries a
 PIN). Turn **Raw frames** on and repeat. Pass: whole frames appear only with the switch on, the
 USSD code stays hidden either way, and the setting survives a restart.
+
+**P1-UI-17 — The link status card**
+Do: walk the link through every state and read the card at the top.
+Expect, each its own pass/fail:
+- Service never started → **Stopped / The gateway is not running**, and **Stop** is greyed out.
+- Tap Start with the harness down → **Connecting…** naming the URL.
+- Harness up → **Connected** naming the URL, in the calm colour.
+- Stop the harness → **Disconnected — retrying**, red, with `Attempt N, next try in Ns` counting
+  down once a second and agreeing with the `RECONNECTING in Ns` line in the log.
+- Set a wrong token with the harness rejecting → **Auth rejected**, counting down from 60 s.
+Pass: every state matches, and the countdown never shows a negative number.
+*The card's sixth state, **Not configured**, cannot be reached from the UI — the fields refuse a
+bad value before it is saved (`P1-UI-12`). It only appears for a value an older build already
+persisted, so it is covered by unit tests rather than here.*
+
+**P1-UI-18 — Connected without the dialer role is not reported as healthy**
+Do: `adb shell cmd role remove-role-holder android.app.role.DIALER com.shaeed.simlinkdialer`, then
+return to the dashboard and connect. Expect: the card reads **Connected, but call control will not
+work** in the warning colour, and the Setup card opens with the dialer-role row failing.
+Pass: the dashboard does not show a plain green "Connected". *This is the failure the card exists
+for: Asterisk sees a healthy link and loses every call.*
+
+**P1-UI-19 — The primary button follows the state**
+Expect: **Start gateway** while stopped (Stop disabled) → **Reconnect** while connecting or
+connected → **Retry now** while backing off → **Apply & reconnect** as soon as the URL or token
+field differs from what the running service was started with, reverting after you apply it.
+Pass: all five, and **Retry now** connects immediately rather than waiting out the backoff.
+
+**P1-UI-20 — Stopping with a call up asks first**
+Pre: a call is up (`dial` from the harness and answer it). Do: tap **Stop**.
+Expect: a dialog warning that the call would be left with no way to end it. Tap **Keep running** →
+nothing happens. Tap **Stop** again, then **Stop anyway** → the service stops.
+Pass: the dialog appears, and only appears when a call is up.
+
+**P1-UI-21 — The page scrolls, in both orientations**
+Do: rotate to landscape with the Setup card expanded. Expect: the page scrolls to reach the fields,
+buttons and log; nothing is clipped beyond reach and the app does not crash. Do: tap into the URL
+field in portrait. Expect: the keyboard does not cover the field or the buttons.
+Pass: both, in both orientations.
 
 ### 1.3 Malformed and hostile input
 
@@ -942,12 +993,12 @@ Also worth knowing while testing, and already documented:
 | Phase | Tests | Pass | Fail | Record | N/A |
 |---|---|---|---|---|---|
 | Gating (§0.9) | 6 | | | | |
-| Phase 1 — core gateway (§1) | 87 | | | | |
+| Phase 1 — core gateway (§1) | 92 | | | | |
 | Phase 2 — device & audio (§2) | 65 | | | | |
 | Phase 3 — SMS, USSD, SIM (§3) | 64 | | | | |
 | Cross-cutting (§4) | 9 | | | | |
 | Endurance & regression (§5) | 4 | | | | |
-| **Total** | **235** | | | | |
+| **Total** | **240** | | | | |
 
 ### Per-test log
 

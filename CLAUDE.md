@@ -81,11 +81,14 @@ A full `assembleDebug` from cold takes ~4 minutes here.
 
 | File | Role |
 |---|---|
-| `MainActivity.kt` | Compose dashboard: validated URL + masked token fields, start/reconnect/stop, dialer-role, doze and permission buttons, live log with a raw-frames switch. Also the `ACTION_DIAL` activity (role eligibility) — a `tel:` number is surfaced as a card, not dropped. `launchMode="singleTask"`, so a second intent reaches `onNewIntent`. |
+| `MainActivity.kt` | Compose dashboard: link status card, setup checklist, validated URL + masked token fields, state-dependent start/reconnect/stop, live log with a raw-frames switch. Scrolls, so the log pane has a **fixed** height — a `LazyColumn` in a scrollable `Column` is measured with infinite height and crashes. Also the `ACTION_DIAL` activity (role eligibility) — a `tel:` number is surfaced as a card, not dropped. `launchMode="singleTask"`, so a second intent reaches `onNewIntent`. |
 | `GatewayService.kt` | Always-on foreground service. Owns the client, the 15 s heartbeat, the `connected` snapshot, and the static `emit()` the Telecom side sends events through. |
 | `net/GatewayClient.kt` | The WebSocket itself: one `OkHttpClient`, bearer auth on the upgrade, exponential backoff, retires the previous socket by **generation** before opening a new one, so a cancelled socket's late callbacks cannot schedule a reconnect. Refuses an unusable URL or token instead of throwing. Delivers commands on the **main looper**. |
 | `net/ServerUrl.kt` | Pure validation of the URL (`ws`/`wss`, via OkHttp's own parser) and the token (printable ASCII). Run in the UI and again in `connect()`. |
-| `net/LinkState.kt` | The link as one value, and its notification text. `GatewayClient` is the only producer, the notification the only consumer. |
+| `net/LinkState.kt` | The link as one value, its retry deadline, and its notification text. `GatewayClient` is the only producer; the notification and the dashboard both read it through `GatewayState`. |
+| `GatewayState.kt` | Process-level `StateFlow`s of the link state and whether the service is up — the `LogBuffer` pattern. `GatewayService` writes, Compose only reads, and the UI never touches the service. |
+| `ui/GatewayPresentation.kt` | Pure: link state → card text and severity, prerequisites → checklist rows and their fixes, state → primary-button label. Where the dashboard's decisions live, and what the tests cover. |
+| `ui/GatewayCards.kt` | The two cards those decisions render into. |
 | `CommandRouter.kt` | Dispatches every command, builds replies, and holds the 32-entry per-connection reply cache that makes retries idempotent. Domain work is delegated, not inlined. |
 | `CallManager.kt` | Registry of live `Call`s keyed by a **monotonic counter**. All call control, snapshots, event dedupe, and `request_id` hand-off. Synchronized. |
 | `CallControlService.kt` | The `InCallService`. Turns Telecom callbacks into `incoming_call` / `call_state` events, and owns **mute and audio routing** (both are InCallService operations, not `Call` ones). Bound only while calls exist, so audio commands answer `no_call` otherwise. |
@@ -115,7 +118,7 @@ Flow: UI → `GatewayService` → `GatewayClient` ⇄ Asterisk; inbound commands
 `connected` snapshot is built from an OkHttp thread. Keep it that way.
 
 **What is unit-testable:** `protocol/`, `call/`, and the mappers in `device/`, `data/` and
-`messaging/` are pure and covered (81 tests). Framework constants (`Call.STATE_*`,
+`messaging/`, and `ui/GatewayPresentation.kt`, are pure and covered (102 tests). Framework constants (`Call.STATE_*`,
 `CallAudioState.ROUTE_*`, `CallLog.Calls.*_TYPE`, SMS result codes) are compile-time ints, so they
 work in JVM tests even though android.jar's *methods* are stubs. `CallManager`, `CommandRouter`, the
 monitors and the services need Robolectric or an instrumented test and have none — **put new
@@ -147,7 +150,7 @@ decisions most likely to trip you up:
 
 ## Testing on hardware
 
-- `docs/DEVICE_TEST_PLAN.md` — 235 manual test cases split by phase, with a gating section to run
+- `docs/DEVICE_TEST_PLAN.md` — 240 manual test cases split by phase, with a gating section to run
   first. Its §6 lists places where the code and `PROTOCOL.md` disagree; expected results follow the
   **code**.
 - `tools/gateway_harness.py` — a stand-in Asterisk server for driving the app by hand
@@ -192,10 +195,17 @@ Unknown commands are rejected with `unknown_command`; things the platform cannot
 
 ## Known limitations
 
-- **Nothing has been verified on a physical device.** Unchecked: that the dialer role can be
-  granted, that plain `ws://` connects, that `startForeground` succeeds on API 34+, dual-SIM
-  dialing, multi-digit DTMF pacing, SMS send/receive, USSD, and whether the restricted SMS and
-  call-log permissions can be granted for this install method.
+- **Nothing has been verified on a physical device.** The app has been driven on an API 37 emulator
+  against `tools/gateway_harness.py` (reached over `adb reverse`, since the host firewall blocks
+  `10.0.2.2`). Confirmed there: it renders in portrait and landscape and scrolls in both; plain
+  `ws://` connects and `startForeground` succeeds; the notification and the status card track
+  connect, drop, auth rejection and stop; frames log as summaries with numbers hidden; the dialer
+  role binds `CallControlService`, so `adb emu gsm call` produced an `incoming_call` event; the
+  `tel:` card placed an outgoing call (`DIALING → CALLING → CONNECTED`, **no `request_id`**) and
+  **End call** ended it (`DISCONNECTED`, cause `LOCAL`) after surviving a rotation; and Stop with a
+  call up asks first. Everything that needs real radio hardware is still unchecked: dual-SIM
+  dialing, multi-digit DTMF pacing, SMS send/receive, USSD, audio routing over a real headset, and
+  whether the restricted SMS and call-log permissions can be granted for this install method.
 - **No dial pad and no in-call UI.** The manifest qualifies for the role, but Android's guidance for
   `ROLE_DIALER` also expects incoming and ongoing call UIs; an **inbound** call still shows nothing
   from this app. An **outbound** `tel:` intent at least surfaces as a card on the dashboard, with

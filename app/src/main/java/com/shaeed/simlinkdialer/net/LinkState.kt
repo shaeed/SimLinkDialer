@@ -5,7 +5,8 @@ package com.shaeed.simlinkdialer.net
  *
  * Exists because the ongoing notification used to be written only when a connection opened, so it
  * kept claiming "Connected to …" through every drop and reconnect afterwards. [GatewayClient] is
- * the only producer and the notification the only consumer, which is what keeps them in step.
+ * the only producer; the notification and the dashboard both read it, by way of
+ * [com.shaeed.simlinkdialer.GatewayState], which is what keeps the two in step.
  */
 sealed interface LinkState {
 
@@ -16,10 +17,18 @@ sealed interface LinkState {
 
     data class Connected(val url: String) : LinkState
 
-    data class Retrying(val attempt: Int) : LinkState
+    /**
+     * @param retryAtUptimeMs when the next attempt is due, on `SystemClock.uptimeMillis()` — the
+     *   clock the handler itself fires on, so a countdown built from it cannot drift against the
+     *   retry it is counting down to.
+     */
+    data class Retrying(val attempt: Int, val retryAtUptimeMs: Long) : LinkState
 
-    /** The server rejected the token; retrying fast would only load both ends. */
-    data object AuthRejected : LinkState
+    /**
+     * The server rejected the token; retrying fast would only load both ends. It still retries,
+     * just at the maximum backoff, hence the deadline.
+     */
+    data class AuthRejected(val retryAtUptimeMs: Long) : LinkState
 
     /** The URL or token cannot be sent at all, so no retry is scheduled. */
     data class InvalidConfig(val reason: String) : LinkState

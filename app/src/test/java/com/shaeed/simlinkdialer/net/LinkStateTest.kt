@@ -6,6 +6,14 @@ import org.junit.Test
 
 class LinkStateTest {
 
+    /** The countdown stays out of the notification: it is not redrawn every second. */
+    @Test
+    fun `retry text carries no countdown`() {
+        val text = LinkState.notificationText(LinkState.Retrying(2, retryAtUptimeMs = 60_000))
+        assertTrue(!text.contains("60"))
+        assertTrue(!text.contains("s "))
+    }
+
     /** DEVICE_TEST_PLAN P1-UI-06 asserts this exact wording. */
     @Test
     fun `connected text names the server`() {
@@ -17,7 +25,7 @@ class LinkStateTest {
 
     @Test
     fun `a drop no longer reads as connected`() {
-        val text = LinkState.notificationText(LinkState.Retrying(attempt = 3))
+        val text = LinkState.notificationText(LinkState.Retrying(attempt = 3, retryAtUptimeMs = 8_000))
         assertTrue(text.contains("retrying"))
         assertTrue(text.contains("3"))
         assertTrue(!text.contains("Connected"))
@@ -25,7 +33,7 @@ class LinkStateTest {
 
     @Test
     fun `auth rejection and bad config are distinguishable`() {
-        assertTrue(LinkState.notificationText(LinkState.AuthRejected).contains("token"))
+        assertTrue(LinkState.notificationText(LinkState.AuthRejected(retryAtUptimeMs = 0)).contains("token"))
         assertEquals(
             "Not configured: Missing host",
             LinkState.notificationText(LinkState.InvalidConfig("Missing host")),
@@ -38,8 +46,8 @@ class LinkStateTest {
             LinkState.Idle,
             LinkState.Connecting("ws://h/ws"),
             LinkState.Connected("ws://h/ws"),
-            LinkState.Retrying(1),
-            LinkState.AuthRejected,
+            LinkState.Retrying(1, 1_000),
+            LinkState.AuthRejected(1_000),
             LinkState.InvalidConfig("x"),
         )
         states.forEach { assertTrue(LinkState.notificationText(it).isNotBlank()) }
