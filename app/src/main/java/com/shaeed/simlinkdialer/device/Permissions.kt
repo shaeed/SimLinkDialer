@@ -38,9 +38,12 @@ object Permissions {
     fun hasAll(context: Context, vararg permissions: String): Boolean =
         permissions.all { has(context, it) }
 
-    /** Short names of everything still ungranted, for the `health` event. */
+    /** Everything still ungranted, in full, ready to hand to a permission request. */
+    fun ungranted(context: Context): List<String> = runtime().filterNot { has(context, it) }
+
+    /** Short names of everything still ungranted, for the `health` event and the dashboard. */
     fun missing(context: Context): List<String> =
-        runtime().filterNot { has(context, it) }.map { it.substringAfterLast('.') }
+        ungranted(context).map { it.substringAfterLast('.') }
 
     /** Without the dialer role Telecom never binds the InCallService and call control is dead. */
     fun hasDialerRole(context: Context): Boolean =

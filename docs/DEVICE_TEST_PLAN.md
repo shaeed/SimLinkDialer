@@ -71,6 +71,11 @@ adb logcat -b crash              # the ONLY Logcat the app produces; everything 
 adb logcat -s Telecom:V          # useful when a call state looks wrong
 ```
 
+> **The in-app log summarises frames.** It shows `cmd`, `event`, `id`, `status` and the like, and
+> hides numbers, message text and contact names. When a test asks you to read a frame's contents
+> from the phone, turn on the **Raw frames** switch beside "Live log" first — or just read
+> `harness.jsonl`, which always has the whole frame.
+
 ### 0.5 Build and install
 
 ```bash
@@ -122,7 +127,7 @@ python tools/gateway_harness.py --token secret123 --log harness.jsonl
 ```
 
 Then on the phone: set **Asterisk WebSocket URL** to `ws://<PC LAN IP>:8080/ws`, set **Auth token**
-to `secret123`, and tap **Start / reconnect service**.
+to `secret123`, and tap **Start / reconnect**.
 
 - Find the PC's LAN IP with `ipconfig` (Windows) or `ip addr` (Linux).
 - **Allow the port through the PC firewall**, or the phone's connection will simply time out.
@@ -222,6 +227,11 @@ in the in-app log.
 **P1-UI-01 — Permission prompts on first launch**
 Pre: fresh install. Do: launch. Expect: the runtime permission dialog(s). Pass: every denial is
 logged in the in-app panel as `PERMISSION DENIED: <name>`.
+Then relaunch. Expect: **no** second round of prompts — the unprompted request is once per install.
+Instead, while anything is ungranted, a **Grant permissions — missing …** button is shown. Tapping
+it re-requests; once the system stops offering a rationale ("don't ask again") the same button
+becomes **Open app settings**. Pass: the button appears, names what is missing, and disappears once
+everything is granted (it re-checks when the dashboard resumes).
 
 **P1-UI-02 — Settings persist**
 Do: set URL and token, Start, force-stop the app, reopen. Expect: both fields still filled.
@@ -238,6 +248,12 @@ Do: tap **Disable doze**, allow. Verify with
 
 **P1-UI-05 — Clear log**
 Do: tap **Clear log**. Pass: panel empties; the link is untouched.
+
+**P1-UI-05b — The log follows the tail, and lets go when you scroll**
+Do: leave the gateway running for ~1 h, past the 200-line cap (heartbeats are not logged, so this
+needs real traffic — drive a few commands from the harness). Expect: the newest line stays visible
+the whole time. Do: scroll up into the history and wait for new lines. Pass: the view stays where
+you put it, and resumes following once you scroll back to the bottom.
 
 **P1-UI-06 — Foreground notification**
 Do: start the service. Expect: an ongoing "SimLink gateway" notification; its text becomes
@@ -258,6 +274,57 @@ Pass: absent (documented limitation, not a bug).
 
 **P1-UI-10 — Service survives app swipe-away**
 Do: start the service, swipe the app from Recents. Pass: heartbeats continue.
+
+**P1-UI-11 — Notification tracks a dropped link**
+Do: with the link up, stop the harness. Expect: within a few seconds the notification text changes
+to `Disconnected, retrying (attempt N)`, and back to `Connected to ws://…` when the harness
+returns. Pass: it never says Connected while the link is down. *This is the fix for the old
+behaviour, where the text was written only on connect and then never again.*
+
+**P1-UI-12 — A bad URL is refused, not persisted**
+Do: replace the URL with `not a url`, tap **Start / reconnect**. Expect: the field turns red with a
+reason, the in-app log says `NOT STARTED — fix the highlighted field first`, and the service is not
+started or restarted. Force-stop and reopen: the previous good URL is still there. Pass: no crash,
+nothing saved. Repeat with `http://host/ws`, `ws://`, and an empty field.
+
+**P1-UI-13 — A token OkHttp cannot send is refused**
+Do: paste a token containing an emoji or an accented letter, tap **Start / reconnect**. Expect: the
+token field errors; nothing is saved or started. Pass: no crash. *Like P1-UI-12, this used to throw
+inside the service, which `START_STICKY` then restarted onto the same stored value.*
+Then: paste a token with **leading or trailing whitespace or a newline** — the usual result of
+copying one — and start. Expect: accepted, trimmed, and the field shows the trimmed value. Pass: it
+connects; the harness sees the token without the whitespace.
+
+**P1-UI-14 — Stop**
+Do: with the link up, tap **Stop**. Expect: heartbeats cease, the harness sees the connection close,
+and the ongoing notification goes away. Do: tap **Start / reconnect**. Pass: the link comes back and
+the harness logs `connected` as the first frame of the new connection.
+
+**P1-UI-15 — A `tel:` intent is no longer swallowed**
+Pre: the app holds the dialer role. Do: tap a number in Contacts (or
+`adb shell am start -a android.intent.action.DIAL -d tel:+<number>`). Expect: the dashboard opens
+with a **Dial request from the handset** card showing the number. Pass: the number is shown and
+nothing is dialled automatically. Then: tap **Call** → Phone B rings, the card offers **End call**,
+and the harness sees `call_state` events for it **with no `request_id`** (it was not asked for by
+the server). Tap **End call** → the call ends and a `DISCONNECTED` event follows. Pass: all of it,
+and no `request_id` on any frame.
+*Also, each its own pass/fail:*
+- With a call already up, the card's **Call** is refused in the log rather than placing a second
+  call.
+- Rotate the phone with an undialled number showing: the number survives.
+- Tap **Dismiss**, then rotate: it does **not** come back.
+- Rotate **during** a handset call: the card and its **End call** survive, still naming the
+  `call_id`. **Dismiss** is absent for as long as that call is up — it is the only hang-up control
+  the app has.
+- Tap **Call** with the phone in airplane mode (no call can be created). Expect: after ~10 s the log
+  says `HANDSET DIAL produced no call` and the card offers **Call** again.
+
+**P1-UI-16 — Raw frames toggle**
+Do: with the switch off, exercise an inbound SMS, a `dial`, an `sms_send` and a `ussd`. Expect: the
+in-app log shows `event=sms (+N hidden)`, `DIAL ***210`, `SMS QUEUED to ***210` and
+`USSD SENT (6 chars, …)` — no number, no message text, and no USSD string (a recharge code carries a
+PIN). Turn **Raw frames** on and repeat. Pass: whole frames appear only with the switch on, the
+USSD code stays hidden either way, and the setting survives a restart.
 
 ### 1.3 Malformed and hostile input
 
@@ -875,12 +942,12 @@ Also worth knowing while testing, and already documented:
 | Phase | Tests | Pass | Fail | Record | N/A |
 |---|---|---|---|---|---|
 | Gating (§0.9) | 6 | | | | |
-| Phase 1 — core gateway (§1) | 80 | | | | |
+| Phase 1 — core gateway (§1) | 87 | | | | |
 | Phase 2 — device & audio (§2) | 65 | | | | |
 | Phase 3 — SMS, USSD, SIM (§3) | 64 | | | | |
 | Cross-cutting (§4) | 9 | | | | |
 | Endurance & regression (§5) | 4 | | | | |
-| **Total** | **228** | | | | |
+| **Total** | **235** | | | | |
 
 ### Per-test log
 

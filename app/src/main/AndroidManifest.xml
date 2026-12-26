@@ -39,9 +39,14 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.SimLinkDialer">
+        <!--
+            singleTask so a second tel: intent reaches onNewIntent instead of stacking another copy
+            of the dashboard; with the default launch mode the number would never be read.
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.SimLinkDialer"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

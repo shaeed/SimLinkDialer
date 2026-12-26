@@ -22,6 +22,7 @@ import com.shaeed.simlinkdialer.device.Throttle
 import com.shaeed.simlinkdialer.messaging.SmsGateway
 import com.shaeed.simlinkdialer.messaging.UssdRunner
 import com.shaeed.simlinkdialer.net.GatewayClient
+import com.shaeed.simlinkdialer.net.LinkState
 import com.shaeed.simlinkdialer.protocol.Protocol
 import org.json.JSONArray
 import org.json.JSONObject
@@ -47,6 +48,9 @@ class GatewayService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var startedAtMillis = 0L
+
+    /** Guards the notification: a state change posted to the looper can outlive the service. */
+    private var destroyed = false
     private val healthThrottle = Throttle(HEALTH_MIN_INTERVAL_MS)
 
     private val heartbeatToken = Any()
@@ -91,6 +95,7 @@ class GatewayService : Service() {
             helloFrame = ::helloFrame,
             onOpened = ::onLinkOpened,
             onCommand = ::onCommand,
+            onStateChanged = ::onLinkStateChanged,
         )
 
         startForegroundNotification()
@@ -112,6 +117,7 @@ class GatewayService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         handler.removeCallbacksAndMessages(heartbeatToken)
         networkMonitor.stop()
         batteryMonitor.stop()
@@ -146,14 +152,21 @@ class GatewayService : Service() {
         networkMonitor.resetThrottles()
         batteryMonitor.resetThrottle()
         healthThrottle.reset()
-        updateNotification("Connected to ${settings.serverUrl}")
         emitHealth()
+    }
+
+    /**
+     * The only writer of the notification text. It used to be set from [onLinkOpened] alone, so it
+     * went on claiming "Connected to …" through every drop and every reconnect after the first.
+     */
+    private fun onLinkStateChanged(state: LinkState) {
+        updateNotification(LinkState.notificationText(state))
     }
 
     private fun onCommand(command: Protocol.Inbound.Command) {
         val reply = router.handle(command)
         if (reply != null && !client.send(reply)) {
-            log("REPLY DROPPED (link down): $reply")
+            log("REPLY DROPPED (link down): ${client.frameLogText(reply.toString())}")
         }
     }
 
@@ -262,6 +275,7 @@ class GatewayService : Service() {
     }
 
     private fun updateNotification(text: String) {
+        if (destroyed) return
         getSystemService(NotificationManager::class.java)
             .notify(NOTIFICATION_ID, buildNotification(text))
     }
@@ -307,7 +321,12 @@ class GatewayService : Service() {
         private fun emitFrom(service: GatewayService, event: String, fields: JSONObject) {
             val frame = Protocol.event(event, System.currentTimeMillis(), fields)
             if (service.client.send(frame)) {
-                service.log("SENT: $frame")
+                // Heartbeats are never logged. There is one every 15 s and the buffer holds 200
+                // lines, so logging them would quietly evict everything worth reading; filtering
+                // them at display time would not, because they would already have done the damage.
+                if (event != Protocol.Event.HEARTBEAT) {
+                    service.log("SENT: ${service.client.frameLogText(frame.toString())}")
+                }
             } else {
                 service.log("EVENT DROPPED (link down): $event")
             }

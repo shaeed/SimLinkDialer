@@ -22,6 +22,24 @@ class GatewaySettings(context: Context) {
         set(value) = prefs.edit().putString(KEY_TOKEN, value.trim()).apply()
 
     /**
+     * Whether raw wire frames are written to the in-app log. Off by default: a frame carries caller
+     * numbers, SMS bodies and contact names, and the dashboard is usually left open beside the
+     * handset. Structural summaries are logged either way — see [com.shaeed.simlinkdialer.protocol.FrameLog].
+     */
+    var logRawFrames: Boolean
+        get() = prefs.getBoolean(KEY_RAW_FRAMES, false)
+        set(value) = prefs.edit().putBoolean(KEY_RAW_FRAMES, value).apply()
+
+    /**
+     * Set once the dashboard has asked for runtime permissions unprompted. Without it the request
+     * fired on every activity creation, which re-logged every permanent denial and gave the person
+     * no way out; the dashboard now offers an explicit button instead.
+     */
+    var permissionsRequested: Boolean
+        get() = prefs.getBoolean(KEY_PERMISSIONS_REQUESTED, false)
+        set(value) = prefs.edit().putBoolean(KEY_PERMISSIONS_REQUESTED, value).apply()
+
+    /**
      * Random, install-scoped identifier. Deliberately not an IMEI or any hardware id: those need
      * privileged permissions and identify the handset rather than this install.
      */
@@ -37,5 +55,7 @@ class GatewaySettings(context: Context) {
         private const val KEY_URL = "server_url"
         private const val KEY_TOKEN = "auth_token"
         private const val KEY_DEVICE_ID = "device_id"
+        private const val KEY_RAW_FRAMES = "log_raw_frames"
+        private const val KEY_PERMISSIONS_REQUESTED = "permissions_requested"
     }
 }

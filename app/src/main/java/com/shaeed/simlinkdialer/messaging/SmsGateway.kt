@@ -12,6 +12,7 @@ import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
 import com.shaeed.simlinkdialer.device.Permissions
 import com.shaeed.simlinkdialer.device.SimInfo
+import com.shaeed.simlinkdialer.protocol.FrameLog
 import com.shaeed.simlinkdialer.protocol.Protocol
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
@@ -114,7 +115,7 @@ class SmsGateway(
 
         return try {
             manager.sendMultipartTextMessage(to, null, parts, sentIntents, deliveredIntents)
-            log("SMS QUEUED to $to (${parts.size} part(s), request id=$requestId)")
+            log("SMS QUEUED to ${FrameLog.redactNumber(to)} (${parts.size} part(s), request id=$requestId)")
             Result.OK
         } catch (e: SecurityException) {
             trackers.remove(token)

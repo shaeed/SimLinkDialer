@@ -14,6 +14,7 @@ import com.shaeed.simlinkdialer.device.Permissions
 import com.shaeed.simlinkdialer.device.SimInfo
 import com.shaeed.simlinkdialer.messaging.SmsGateway
 import com.shaeed.simlinkdialer.messaging.UssdRunner
+import com.shaeed.simlinkdialer.protocol.FrameLog
 import com.shaeed.simlinkdialer.protocol.Protocol
 import org.json.JSONObject
 
@@ -144,7 +145,7 @@ class CommandRouter(
         val telecomManager = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
         return try {
             telecomManager.placeCall(Uri.fromParts("tel", number, null), extras)
-            log("DIAL $number (sim=$slot, request id=$id)")
+            log("DIAL ${FrameLog.redactNumber(number)} (sim=$slot, request id=$id)")
             Protocol.okReply(id)
         } catch (e: SecurityException) {
             CallManager.expectDialedCall(null)

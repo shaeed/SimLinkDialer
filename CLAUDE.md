@@ -81,9 +81,11 @@ A full `assembleDebug` from cold takes ~4 minutes here.
 
 | File | Role |
 |---|---|
-| `MainActivity.kt` | Compose dashboard: URL + token fields, start/reconnect, dialer-role and doze buttons, live log. Also the `ACTION_DIAL` activity (role eligibility). |
+| `MainActivity.kt` | Compose dashboard: validated URL + masked token fields, start/reconnect/stop, dialer-role, doze and permission buttons, live log with a raw-frames switch. Also the `ACTION_DIAL` activity (role eligibility) — a `tel:` number is surfaced as a card, not dropped. `launchMode="singleTask"`, so a second intent reaches `onNewIntent`. |
 | `GatewayService.kt` | Always-on foreground service. Owns the client, the 15 s heartbeat, the `connected` snapshot, and the static `emit()` the Telecom side sends events through. |
-| `net/GatewayClient.kt` | The WebSocket itself: one `OkHttpClient`, bearer auth on the upgrade, exponential backoff, cancels the previous socket before opening a new one. Delivers commands on the **main looper**. |
+| `net/GatewayClient.kt` | The WebSocket itself: one `OkHttpClient`, bearer auth on the upgrade, exponential backoff, retires the previous socket by **generation** before opening a new one, so a cancelled socket's late callbacks cannot schedule a reconnect. Refuses an unusable URL or token instead of throwing. Delivers commands on the **main looper**. |
+| `net/ServerUrl.kt` | Pure validation of the URL (`ws`/`wss`, via OkHttp's own parser) and the token (printable ASCII). Run in the UI and again in `connect()`. |
+| `net/LinkState.kt` | The link as one value, and its notification text. `GatewayClient` is the only producer, the notification the only consumer. |
 | `CommandRouter.kt` | Dispatches every command, builds replies, and holds the 32-entry per-connection reply cache that makes retries idempotent. Domain work is delegated, not inlined. |
 | `CallManager.kt` | Registry of live `Call`s keyed by a **monotonic counter**. All call control, snapshots, event dedupe, and `request_id` hand-off. Synchronized. |
 | `CallControlService.kt` | The `InCallService`. Turns Telecom callbacks into `incoming_call` / `call_state` events, and owns **mute and audio routing** (both are InCallService operations, not `Call` ones). Bound only while calls exist, so audio commands answer `no_call` otherwise. |
@@ -97,10 +99,13 @@ A full `assembleDebug` from cold takes ~4 minutes here.
 | `messaging/UssdRunner.kt` | One-shot USSD and its `ussd_result` event. |
 | `data/CallLogReader.kt`, `SmsInboxReader.kt`, `ContactsLookup.kt` | `recent_calls`, `recent_sms`, `lookup_contact`. |
 | `protocol/Protocol.kt` | Frame parsing and building, constants, error codes. Pure Kotlin + org.json. |
+| `protocol/FrameLog.kt` | Allowlisted one-line frame summaries and number redaction for the in-app log. Raw frames only behind the dashboard switch. |
 | `protocol/CallStates.kt` | Telecom state → protocol state, including `DisconnectCause` → `BUSY`/`FAILED`. |
 | `call/CallTargets.kt` | Which call a command hits when `call_id` is omitted. |
-| `GatewaySettings.kt` | SharedPreferences: URL, token, install-scoped device UUID, and the single default-URL constant. |
-| `LogBuffer.kt` | 200-line `StateFlow` log, the only logging path (nothing goes to Logcat). |
+| `call/DialRequest.kt` | Pure `tel:` URI → number, for the intents the activity answers. |
+| `call/LocalDialer.kt` | Places and ends a call started by hand at the handset. Separate from `CommandRouter.dial`: it clears the pending dial so a local call cannot inherit a remote `request_id`, and refuses while any call is up. |
+| `GatewaySettings.kt` | SharedPreferences: URL, token, install-scoped device UUID, the raw-frame and permission-prompt flags, and the single default-URL constant. |
+| `LogBuffer.kt` | 200-line `StateFlow` log with monotonic line ids, the only logging path (nothing goes to Logcat). Heartbeats are deliberately not logged. |
 
 Flow: UI → `GatewayService` → `GatewayClient` ⇄ Asterisk; inbound commands → `CommandRouter` →
 `CallManager` → Telecom; Telecom callbacks → `CallControlService` → `GatewayService.emit`.
@@ -110,7 +115,7 @@ Flow: UI → `GatewayService` → `GatewayClient` ⇄ Asterisk; inbound commands
 `connected` snapshot is built from an OkHttp thread. Keep it that way.
 
 **What is unit-testable:** `protocol/`, `call/`, and the mappers in `device/`, `data/` and
-`messaging/` are pure and covered (45 tests). Framework constants (`Call.STATE_*`,
+`messaging/` are pure and covered (81 tests). Framework constants (`Call.STATE_*`,
 `CallAudioState.ROUTE_*`, `CallLog.Calls.*_TYPE`, SMS result codes) are compile-time ints, so they
 work in JVM tests even though android.jar's *methods* are stubs. `CallManager`, `CommandRouter`, the
 monitors and the services need Robolectric or an instrumented test and have none — **put new
@@ -142,7 +147,7 @@ decisions most likely to trip you up:
 
 ## Testing on hardware
 
-- `docs/DEVICE_TEST_PLAN.md` — 228 manual test cases split by phase, with a gating section to run
+- `docs/DEVICE_TEST_PLAN.md` — 235 manual test cases split by phase, with a gating section to run
   first. Its §6 lists places where the code and `PROTOCOL.md` disagree; expected results follow the
   **code**.
 - `tools/gateway_harness.py` — a stand-in Asterisk server for driving the app by hand
@@ -158,7 +163,9 @@ decisions most likely to trip you up:
   the dashboard requests `RoleManager.ROLE_DIALER` and only falls back to the legacy intent below Q.
   Role eligibility is why `MainActivity` carries `ACTION_DIAL` intent-filters.
 - Battery-optimization exemption ("Disable doze") to keep the socket alive.
-- Runtime permissions are requested at first launch, listed in one place in
+- Runtime permissions are requested **once per install** (`GatewaySettings.permissionsRequested`);
+  after that the dashboard offers a button, which becomes "Open app settings" once the system stops
+  offering a rationale. They are listed in one place in
   `device/Permissions.kt`: `CALL_PHONE`, `READ_PHONE_STATE`, `READ_PHONE_NUMBERS`, `READ_CALL_LOG`,
   `READ_CONTACTS`, `SEND_SMS`, `RECEIVE_SMS`, `READ_SMS`, and `POST_NOTIFICATIONS` on API 33+.
   **SMS and call-log permissions are restricted groups** — a sideloaded build can hold them, but a
@@ -190,8 +197,10 @@ Unknown commands are rejected with `unknown_command`; things the platform cannot
   dialing, multi-digit DTMF pacing, SMS send/receive, USSD, and whether the restricted SMS and
   call-log permissions can be granted for this install method.
 - **No dial pad and no in-call UI.** The manifest qualifies for the role, but Android's guidance for
-  `ROLE_DIALER` also expects incoming and ongoing call UIs; an inbound call currently shows nothing
-  from this app. This is the strongest argument for the spec's "modify an existing dialer" route.
+  `ROLE_DIALER` also expects incoming and ongoing call UIs; an **inbound** call still shows nothing
+  from this app. An **outbound** `tel:` intent at least surfaces as a card on the dashboard, with
+  Call and End call, so the number is not lost and a call placed by hand can be hung up. This is
+  still the strongest argument for the spec's "modify an existing dialer" route.
 - Cleartext traffic is permitted **app-wide** (`res/xml/network_security_config.xml`) for LAN
   `ws://`. Narrow it to a domain-config if the server is ever reachable off-LAN.
 - **Slot-to-SIM dialing needs API 30+** (`TelephonyManager.getSubscriptionId(handle)`); below that

@@ -49,7 +49,8 @@ class UssdRunner(
 
         return try {
             telephony.sendUssdRequest(code, callback, handler)
-            log("USSD SENT $code (request id=$requestId)")
+            // The code itself is not logged: a recharge or balance-transfer string carries a PIN.
+            log("USSD SENT (${code.length} chars, request id=$requestId)")
             Result.OK
         } catch (e: SecurityException) {
             log("USSD REFUSED: ${e.message}")
