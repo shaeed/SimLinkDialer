@@ -11,17 +11,23 @@ import com.shaeed.simlinkdialer.protocol.Protocol
  */
 object CallTargets {
 
+    /**
+     * Which call a hang-up means when several are up. Shared with [CallScreen], so the handset's
+     * Hang up button and a server `hangup` with no `call_id` cannot come to disagree.
+     */
+    val HANGUP_PRIORITY: List<String> = listOf(
+        Protocol.State.CONNECTED,
+        Protocol.State.CALLING,
+        Protocol.State.DIALING,
+        Protocol.State.HOLDING,
+        Protocol.State.RINGING,
+    )
+
     /** Target priority per command; first state present in the registry wins. */
     private val PRIORITY: Map<String, List<String>> = mapOf(
         Protocol.Cmd.ANSWER to listOf(Protocol.State.RINGING),
         Protocol.Cmd.REJECT to listOf(Protocol.State.RINGING),
-        Protocol.Cmd.HANGUP to listOf(
-            Protocol.State.CONNECTED,
-            Protocol.State.CALLING,
-            Protocol.State.DIALING,
-            Protocol.State.HOLDING,
-            Protocol.State.RINGING,
-        ),
+        Protocol.Cmd.HANGUP to HANGUP_PRIORITY,
         Protocol.Cmd.DTMF to listOf(Protocol.State.CONNECTED),
         Protocol.Cmd.HOLD to listOf(Protocol.State.CONNECTED),
         Protocol.Cmd.RESUME to listOf(Protocol.State.HOLDING),

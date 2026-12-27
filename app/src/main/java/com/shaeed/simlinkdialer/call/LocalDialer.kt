@@ -3,8 +3,10 @@ package com.shaeed.simlinkdialer.call
 import android.Manifest
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.telecom.TelecomManager
+import android.telephony.TelephonyManager
 import com.shaeed.simlinkdialer.CallManager
 import com.shaeed.simlinkdialer.CallOpResult
 import com.shaeed.simlinkdialer.device.Permissions
@@ -17,8 +19,8 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * Places and ends a call a person started at the handset, for the `tel:` intent the dashboard
  * surfaces. Service-layer rather than UI code, so the composable holds no call logic — and
- * process-level, so the card survives a rotation: this app has no in-call UI, so if the only
- * hang-up control vanished with the activity's state the call could not be ended at all.
+ * process-level, so the card survives a rotation, and so the card and
+ * [com.shaeed.simlinkdialer.CallActivity] agree about the same call.
  *
  * Deliberately not `CommandRouter.dial`, which is the remote path and owns request-id bookkeeping.
  * The difference that matters: this clears any pending dial first, so a call placed by hand cannot
@@ -27,8 +29,16 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 object LocalDialer {
 
-    /** @param callId null until Telecom reports the call; see [resolveCallId]. */
-    data class LocalCall(val number: String, val callId: Int? = null)
+    /**
+     * @param callId null until Telecom reports the call; see [resolveCallId].
+     * @param priorIds the calls already in the registry when this one was placed, so
+     *   [resolveCallId] can tell the new call from one the gateway already had.
+     */
+    data class LocalCall(
+        val number: String,
+        val callId: Int? = null,
+        val priorIds: Set<Int> = emptySet(),
+    )
 
     private val _localCall = MutableStateFlow<LocalCall?>(null)
 
@@ -41,25 +51,22 @@ object LocalDialer {
     }
 
     fun place(context: Context, number: String): Result {
-        if (number.isBlank()) return Result.Refused("No number to dial")
-        if (_localCall.value != null) return Result.Refused("A handset call is already in progress")
-        if (!Permissions.has(context, Manifest.permission.CALL_PHONE)) {
-            return Result.Refused("CALL_PHONE is not granted")
-        }
-        // A gateway call is Asterisk's; a second, locally placed one would also land in
-        // CallManager and be reported as if the server had asked for it.
-        if (CallManager.snapshot().isNotEmpty()) {
-            return Result.Refused("A call is already up — end it before dialling from the handset")
-        }
-        if (SimInfo(context).needsExplicitSim()) {
-            return Result.Refused("Choose a default SIM for calls first, or Telecom parks this in its account picker")
-        }
+        val emergency = isEmergency(context, number)
+        val before = CallManager.snapshot()
+        HandsetDialPolicy.refusal(
+            number = number,
+            emergency = emergency,
+            hasCallPhone = Permissions.has(context, Manifest.permission.CALL_PHONE),
+            handsetCallInProgress = _localCall.value != null,
+            gatewayCalls = before.size,
+            needsExplicitSim = SimInfo(context).needsExplicitSim(),
+        )?.let { return Result.Refused(it) }
 
         CallManager.expectDialedCall(null)
         return try {
             (context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager)
                 .placeCall(Uri.fromParts("tel", number, null), Bundle())
-            _localCall.value = LocalCall(number)
+            _localCall.value = LocalCall(number, priorIds = before.map { it.callId }.toSet())
             Result.Placed
         } catch (e: SecurityException) {
             Result.Refused("Telecom refused the call: ${e.message}")
@@ -71,19 +78,36 @@ object LocalDialer {
     /**
      * Attaches the Telecom call id to the call just placed, which Telecom reports asynchronously.
      *
-     * The *first* outgoing call in the registry, not the newest: [place] refuses unless the
-     * registry is empty, so the earliest call to appear after it is the one it placed, and a call
-     * the gateway dials moments later is not mistaken for it.
+     * The first outgoing call that was **not** already there when the dial went out; see
+     * [HandsetDialPolicy.newOutgoingCallId]. An emergency number is placed while Asterisk's own
+     * call is still up, so "the first outgoing call" is not good enough.
      *
      * @return true once an id is known.
      */
     fun resolveCallId(): Boolean {
         val current = _localCall.value ?: return false
         if (current.callId != null) return true
-        val id = CallManager.snapshot()
-            .firstOrNull { it.direction == Protocol.DIRECTION_OUT }?.callId ?: return false
+        val id = HandsetDialPolicy.newOutgoingCallId(CallManager.snapshot(), current.priorIds)
+            ?: return false
         _localCall.value = current.copy(callId = id)
         return true
+    }
+
+    /**
+     * The platform's check first — it knows the current network's numbers — with
+     * [EmergencyNumbers] behind it for API < 29 and for a missing `READ_PHONE_STATE`.
+     */
+    private fun isEmergency(context: Context, number: String): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            Permissions.has(context, Manifest.permission.READ_PHONE_STATE)
+        ) {
+            val platform = runCatching {
+                (context.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager)
+                    .isEmergencyNumber(number)
+            }.getOrNull()
+            if (platform == true) return true
+        }
+        return EmergencyNumbers.isKnownShortCode(number)
     }
 
     /** Gives up on a dial that never became a call, so the card offers Call again. */

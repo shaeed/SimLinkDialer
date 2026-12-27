@@ -220,6 +220,21 @@ Two notes for the server:
   either carries a `sim` or is rejected with `sim_required` (§9). A call that still reaches this
   state was placed by something other than the gateway.
 
+### Changes made at the handset
+
+The app holds the dialer role, so a person at the phone can **answer, decline or hang up** a call,
+and place one from its dial pad. These are not separate events: they arrive as ordinary
+`call_state` events, and a call dialled at the handset carries **no `request_id`** — the app
+clears any pending `dial` first, so it cannot be mistaken for the answer to a server command.
+There is deliberately **no** handset control over mute or audio route; see §8.
+
+A server that assumes it is the only actor will drift. Two consequences worth designing for:
+
+- A `RINGING` call can become `CONNECTED` or `DISCONNECTED` with no command from the server.
+- A call can appear that the server never dialled, outbound and without a `request_id`.
+
+`current_call` and the `connected` snapshot remain the way to re-sync.
+
 ## 7. Messaging
 
 ### `sms_send`

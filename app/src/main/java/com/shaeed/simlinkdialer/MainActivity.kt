@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
 import com.shaeed.simlinkdialer.call.DialRequest
 import com.shaeed.simlinkdialer.call.LocalDialer
+import com.shaeed.simlinkdialer.ui.DialPad
 import com.shaeed.simlinkdialer.device.Permissions
 import com.shaeed.simlinkdialer.net.AuthToken
 import com.shaeed.simlinkdialer.net.ServerUrl
@@ -99,7 +100,7 @@ import kotlinx.coroutines.delay
 
 /**
  * Gateway dashboard. Also the activity registered for ACTION_DIAL — Android only offers an app the
- * dialer role if it answers that intent. There is still no dial pad or in-call UI; a `tel:` intent
+ * dialer role if it answers that intent. One with no number opens the **Dial** tab; a `tel:` intent
  * surfaces as a card here instead of being dropped. See CLAUDE.md.
  */
 class MainActivity : ComponentActivity() {
@@ -108,6 +109,13 @@ class MainActivity : ComponentActivity() {
     private val resumeTick = mutableIntStateOf(0)
 
     private val dialRequest = mutableStateOf<String?>(null)
+
+    /**
+     * Bumped by an `ACTION_DIAL` carrying no number — "open the dialer", which used to show the
+     * dashboard and nothing else. A tick rather than a flag so a second such intent re-opens the
+     * pad after the person has navigated away.
+     */
+    private val dialPadTick = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -120,6 +128,9 @@ class MainActivity : ComponentActivity() {
         } else {
             savedInstanceState.getString(STATE_DIAL_REQUEST)
         }
+        if (savedInstanceState == null && dialRequest.value == null && isDialIntent(intent)) {
+            dialPadTick.intValue++
+        }
         setContent {
             SimLinkDialerTheme {
                 Surface(
@@ -128,6 +139,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     GatewayDashboard(
                         resumeTick = resumeTick.intValue,
+                        dialPadTick = dialPadTick.intValue,
                         dialNumber = dialRequest.value,
                         onDialDismissed = { dialRequest.value = null },
                     )
@@ -140,8 +152,13 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        DialRequest.fromUri(intent.dataString)?.let { dialRequest.value = it }
+        val number = DialRequest.fromUri(intent.dataString)
+        if (number != null) dialRequest.value = number else if (isDialIntent(intent)) dialPadTick.intValue++
     }
+
+    /** `ACTION_DIAL`/`CALL_BUTTON` with nothing to dial: the launcher asking for a dial pad. */
+    private fun isDialIntent(intent: Intent?): Boolean =
+        intent?.action == Intent.ACTION_DIAL || intent?.action == Intent.ACTION_CALL_BUTTON
 
     override fun onResume() {
         super.onResume()
@@ -217,6 +234,7 @@ private const val AT_END_SLOP_PX = 8
 @Composable
 fun GatewayDashboard(
     resumeTick: Int = 0,
+    dialPadTick: Int = 0,
     dialNumber: String? = null,
     onDialDismissed: () -> Unit = {},
 ) {
@@ -263,6 +281,11 @@ fun GatewayDashboard(
     // discard a half-typed URL or token.
     var tab by rememberSaveable { mutableIntStateOf(TAB_STATUS) }
     var logFilter by rememberSaveable { mutableStateOf(StatusPresentation.LogFilter.ALL) }
+    var dialDigits by rememberSaveable { mutableStateOf("") }
+    var dialPadNote by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // An ACTION_DIAL with no number asks for the pad, not the dashboard.
+    LaunchedEffect(dialPadTick) { if (dialPadTick > 0) tab = TAB_DIAL }
 
     val logs by LogBuffer.logs.collectAsState()
     val visibleLogs = remember(logs, logFilter) { StatusPresentation.filter(logs, logFilter) }
@@ -418,8 +441,8 @@ fun GatewayDashboard(
             title = { Text("Stop with a call up?") },
             text = {
                 Text(
-                    "A call is in progress. Stopping the gateway leaves it up, and Asterisk will " +
-                        "no longer be able to end it.",
+                    "A call is in progress. Stopping the gateway leaves it up, and Asterisk " +
+                        "will no longer be able to end it. You still can, on this phone.",
                 )
             },
             confirmButton = {
@@ -451,7 +474,7 @@ fun GatewayDashboard(
             OutlinedButton(
                 enabled = action.stopEnabled,
                 onClick = {
-                    // Stopping with a call up strands it: there is no in-call UI to end it with.
+                    // Stopping does not end a live call, and the gateway stops reporting it.
                     if (CallManager.snapshot().isNotEmpty()) {
                         confirmStop = true
                     } else {
@@ -660,7 +683,40 @@ fun GatewayDashboard(
                         }
                     }
 
-                    else -> Column(
+                    TAB_DIAL -> Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                    ) {
+                        DialPad(
+                            digits = dialDigits,
+                            onDigits = { dialDigits = it; dialPadNote = null },
+                            callEnabled = true,
+                            note = dialPadNote,
+                            onCall = {
+                                // Through LocalDialer, never TelecomManager directly: it clears
+                                // any pending remote dial, so a number typed here cannot inherit
+                                // the request_id of a `dial` the server sent seconds ago.
+                                when (val result = LocalDialer.place(context, dialDigits)) {
+                                    is LocalDialer.Result.Placed -> {
+                                        LogBuffer.append(
+                                            "HANDSET DIAL ${FrameLog.redactNumber(dialDigits)} (dial pad)",
+                                        )
+                                        dialPadNote = null
+                                        dialDigits = ""
+                                        tab = TAB_STATUS
+                                    }
+                                    is LocalDialer.Result.Refused -> {
+                                        dialPadNote = result.message
+                                        LogBuffer.append("HANDSET DIAL refused — ${result.message}")
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    TAB_LOG -> Column(
                         // No outer scroll here, so the log can take the rest of the height
                         // instead of the fixed box it needed when the whole page scrolled.
                         modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -764,8 +820,10 @@ private val SHORT_VIEWPORT_HEIGHT = 480.dp
 private const val PHONE_STATE = "READ_PHONE_STATE"
 
 private const val TAB_STATUS = 0
-private const val TAB_SETTINGS = 1
-private val TAB_TITLES = listOf("Status", "Settings", "Log")
+private const val TAB_DIAL = 1
+private const val TAB_SETTINGS = 2
+private const val TAB_LOG = 3
+private val TAB_TITLES = listOf("Status", "Dial", "Settings", "Log")
 
 /** Read together, because the checklist shows them together. */
 private fun readPrerequisites(context: Context, permissionsBlocked: Boolean) = Prerequisites(

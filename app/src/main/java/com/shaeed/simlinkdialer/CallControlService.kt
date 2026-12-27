@@ -1,11 +1,13 @@
 package com.shaeed.simlinkdialer
 
+import android.content.Intent
 import android.os.Build
 import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.CallEndpoint
 import android.telecom.InCallService
 import androidx.annotation.RequiresApi
+import com.shaeed.simlinkdialer.call.CallNotifier
 import com.shaeed.simlinkdialer.device.AudioRoutes
 import com.shaeed.simlinkdialer.device.AudioStatus
 import com.shaeed.simlinkdialer.protocol.CallStates
@@ -31,9 +33,23 @@ class CallControlService : InCallService() {
     private var currentEndpoint: CallEndpoint? = null
     private var muted = false
 
+    /** Built lazily: Telecom only binds this service when a call exists. */
+    private val notifier by lazy { CallNotifier(this) }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
+    }
+
+    /**
+     * Brought up by Telecom when the person taps the ongoing-call chip in the status bar. The
+     * call screen is the right answer, never the dashboard.
+     */
+    override fun onBringToForeground(showDialpad: Boolean) {
+        super.onBringToForeground(showDialpad)
+        startActivity(
+            Intent(this, CallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
     }
 
     override fun onDestroy() {
@@ -43,6 +59,7 @@ class CallControlService : InCallService() {
         // call on screen forever.
         GatewayState.onCalls(emptyList())
         GatewayState.onAudio(null)
+        notifier.clear()
         super.onDestroy()
     }
 
@@ -51,7 +68,13 @@ class CallControlService : InCallService() {
      * silent states, unchanged repeats and anything after the terminal event, all of which are
      * right for the wire and wrong for a screen.
      */
-    private fun publishCalls() = GatewayState.onCalls(CallManager.snapshot())
+    private fun publishCalls() {
+        val calls = CallManager.snapshot()
+        GatewayState.onCalls(calls)
+        // The handset's own notification, with Answer / Decline / Hang up. Posted from here and
+        // not from GatewayService, which may not be running at all when a call arrives.
+        notifier.update(calls)
+    }
 
     private fun publishAudio() = GatewayState.onAudio(
         currentAudioStateJson()?.let(AudioStatus::from),

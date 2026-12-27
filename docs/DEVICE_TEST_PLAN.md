@@ -50,8 +50,10 @@ Fill this in before you start; a carrier or OEM quirk looks exactly like an app 
 
 ### 0.3 Safety — read before granting the dialer role
 
-- **Granting the dialer role replaces the phone's normal call UI**, and this app has no in-call
-  screen. You will have an active call with nothing on screen to end it with.
+- **Granting the dialer role replaces the phone's normal call UI** with this app's own, which is
+  deliberately minimal: Answer, Decline, Hang up and a dial pad, and nothing else. No contacts, no
+  call history, no in-call keypad, no merge or transfer. Treat the handset as a trunk, not a phone
+  you would carry.
   - Before you start, enable **Settings → Accessibility → Power button ends call** (wording varies).
   - Write down how to restore your normal dialer: **Settings → Apps → Default apps → Phone app**.
   - Keep `hangup` ready in the harness; it works with no `call_id`.
@@ -254,7 +256,7 @@ Pass: no reversion to `ws://192.168.1.50:8080/ws`.
 Do: on the **Setup** card (tap **Show** if collapsed), tap **Default dialer** on the dialer-role
 row. Expect: the system role dialog; after accepting, the in-app log says `Default dialer role
 granted` and the row turns to `OK / Held`. Pass: dialog appears and the row updates.
-*If it never appears, that is a finding — the app has no dial pad or in-call UI; see §6.*
+*If it never appears, that is a finding; see §6.*
 
 **P1-UI-04 — Doze button**
 Do: on the **Setup** card, tap **Disable doze** on the battery row, allow. Verify with
@@ -370,7 +372,8 @@ Pass: all five, and **Retry now** connects immediately rather than waiting out t
 
 **P1-UI-20 — Stopping with a call up asks first**
 Pre: a call is up (`dial` from the harness and answer it). Do: tap **Stop**.
-Expect: a dialog warning that the call would be left with no way to end it. Tap **Keep running** →
+Expect: a dialog, *Stop with a call up?*, saying Asterisk will no longer be able to end the
+call and that you still can on this phone. Tap **Keep running** →
 nothing happens. Tap **Stop** again, then **Stop anyway** → the service stops.
 Pass: the dialog appears, and only appears when a call is up.
 
@@ -448,8 +451,95 @@ Expect: the title bar is dropped, the two cards sit **side by side**, **End call
 and tappable, and the log pane still has usable height. Pass: all four. Then rotate back: portrait
 keeps the title bar and stacks the two cards, and both — **End call** included — must still be
 fully visible.
-*Stacked and capped, End call fell outside the cap — and it is the only way to hang up a call
-placed at the handset.*
+*Stacked and capped, End call fell outside the cap. The call screen and the notification can now
+hang up too, but this card is still the control a tester reaches for.*
+
+### 1.2c Call UI and dial pad (UI Phase 3)
+
+*The app now holds the surfaces `ROLE_DIALER` expects. **This is the part a real handset will
+exercise hardest**, because the emulator has no lock-screen ringtone, no Bluetooth headset and only
+the speaker route.*
+
+**P1-UI-32 — An incoming call raises a notification**
+Pre: the app installed and holding the dialer role; **gateway stopped**, to prove the notification
+is the InCallService's and not the gateway's. Do: call the handset. Expect: a heads-up with the
+caller's number, *Incoming call*, and **Answer** / **Decline**; no second ringtone over Telecom's.
+Pass: both buttons present and only one ringtone.
+
+**P1-UI-33 — Answer and Hang up from the notification**
+Do: tap **Answer**. Expect: the call connects, and the notification becomes *In call* with a single
+**Hang up**. Do: tap **Hang up**. Expect: the call ends and the notification goes.
+Pass: both, and the in-app log shows `HANDSET ANSWER (call_id=…)` and `HANDSET HANG UP (call_id=…)`.
+
+**P1-UI-34 — Decline**
+Do: call, tap **Decline**. Expect: the caller hears busy or the operator's rejection message, and
+the notification goes. Pass: the call never connects.
+
+**P1-UI-35 — The call screen over the lock screen**
+Pre: a screen lock set (PIN or pattern) and the screen **off**. Do: call the handset.
+Expect: the screen turns on by itself and the full call screen appears over the lock, showing the
+number **in full** with Answer and Decline. Pass: no unlocking needed to answer.
+*On API 34+ this needs `USE_FULL_SCREEN_INTENT`, which the dialer role grants. If the screen stays
+dark and only a heads-up arrives, record it — the fallback is acceptable but worth knowing.*
+
+**P1-UI-36 — Back from the locked call screen does not expose the dashboard**
+Pre: as P1-UI-35, call screen showing over the lock. Do: press **Back**.
+Expect: the **lock screen**, never the dashboard. Pass: the URL, token and log stay hidden.
+*This is why the call screen is its own activity with its own `taskAffinity`.*
+
+**P1-UI-37 — The call screen follows the server**
+Pre: the gateway connected and a call ringing with the call screen up. Do: `answer` from the
+harness. Expect: the screen updates to *In call* with **Hang up** — it is driven by the call list,
+not by its own buttons. Do: `hangup`. Expect: the screen closes itself. Pass: both.
+
+**P1-UI-38 — Two calls**
+Pre: one call connected. Do: call the handset again. Expect: the notification switches to the
+**ringing** call and reads *Incoming call · and 1 other call*; the Calls card lists both.
+Do: **Decline**. Expect: the notification reverts to the first call, *In call*.
+Pass: the ringing call always wins, and declining never touches the other one.
+
+**P1-UI-39 — The dial pad places a call**
+Do: open **Dial**, type a number, tap **Call**. Expect: the call is placed, the app switches to
+**Status**, the handset card shows it with **End call**, and the digits are cleared.
+Pass: the log shows `HANDSET DIAL …(dial pad)` with the number **redacted**.
+
+**P1-UI-40 — The dial pad refuses a second call**
+Pre: a call already up. Do: type a number on **Dial** and tap **Call**. Expect: a red note under
+the pad — *A call is already up…* — and no call placed. Pass: refused, with the reason on screen.
+*The guard that protects Asterisk's call from a second one placed by hand.*
+
+**P1-UI-41 — A dial-pad call does not steal a remote `request_id`**
+Do: send `dial` from the harness, **hang up that call** (the pad refuses while one is up), then
+**within 15 s of the original `dial`** place a different call from the dial pad. Expect: the
+dial-pad call's `call_state` events carry **no** `request_id`. Pass: no stray `request_id`; the
+harness logs no WARN.
+*`LocalDialer` clears the pending dial. The dial pad is what made this reachable.*
+
+**P1-UI-42 — `ACTION_DIAL` with no number opens the pad**
+Do: `adb shell am start -a android.intent.action.DIAL`. Expect: the app opens on the **Dial** tab.
+Pass: the pad, not the Status tab.
+
+**P1-UI-43 — The dial pad in landscape**
+Do: with both cards pinned, rotate to landscape and open **Dial**. Expect: the pad scrolls, and
+every key plus **Call** and **Delete** can be reached. Pass: nothing unreachable.
+
+**P1-UI-44 — `CALL_BUTTON` opens the pad**
+Do: `adb shell am start -a android.intent.action.CALL_BUTTON`. Expect: the **Dial** tab, possibly
+after a chooser if another dialer is installed. Pass: the pad.
+*It needs its own filter with no `<data>`; sharing the `tel:` one made it unreachable.*
+
+**P1-UI-45 — Hang up targets the call being spoken on, not the held one**
+Pre: one call up, then a second one answered, so the first goes to `HOLDING`.
+Expect: the notification and the call screen name the **active** call. Do: **Hang up**.
+Expect: the active call ends and the held one resumes; the other call is untouched.
+Pass: the right call ended.
+*The registry keeps the held call first, so taking the first live call hung up the wrong one.*
+
+**P1-UI-46 — A hangup racing an answer still ends the call**
+Pre: a call ringing, gateway connected. Do: send `answer` and `hangup` back to back from the
+harness. Expect: both reply `ok` and the call ends. Pass: no call left up.
+*`hangup` used to call `disconnect()`, which Telecom ignores on a call still `RINGING`; it now
+rejects such a call, as `reject` already did.*
 
 ### 1.3 Malformed and hostile input
 
@@ -1054,8 +1144,12 @@ Also worth knowing while testing, and already documented:
 
 - **DTMF has no pacing.** Digits are played back to back with no tone duration or inter-digit gap
   (`CallManager.sendDtmf`). If an IVR misses digits in `P1-DTMF-02`, that is this, not the carrier.
-- **There is no in-call UI and no dial pad.** `MainActivity` answers `ACTION_DIAL` only so the app
-  qualifies for the dialer role. If `P1-UI-03` cannot grant the role, this is why.
+- **The call UI is minimal by design** — Answer, Decline, Hang up, and a dial pad. Mute and audio
+  route are deliberately absent from it: the route *is* the audio bridge, and a second controller
+  at the handset is how the server ends up believing a route it no longer holds.
+- **A `hangup` issued in the same millisecond as `answer` can be swallowed by Telecom.** Both reply
+  `ok` — the app only reports that it issued them — and the call stays up. A second `hangup` ends
+  it. Trust `call_state`, not the reply.
 - **`sms_status: delivered`** means a report arrived for every part — not that delivery succeeded.
 
 ---
@@ -1067,12 +1161,12 @@ Also worth knowing while testing, and already documented:
 | Phase | Tests | Pass | Fail | Record | N/A |
 |---|---|---|---|---|---|
 | Gating (§0.9) | 6 | | | | |
-| Phase 1 — core gateway (§1) | 102 | | | | |
+| Phase 1 — core gateway (§1) | 117 | | | | |
 | Phase 2 — device & audio (§2) | 65 | | | | |
 | Phase 3 — SMS, USSD, SIM (§3) | 64 | | | | |
 | Cross-cutting (§4) | 9 | | | | |
 | Endurance & regression (§5) | 4 | | | | |
-| **Total** | **250** | | | | |
+| **Total** | **265** | | | | |
 
 ### Per-test log
 

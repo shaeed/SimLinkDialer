@@ -150,7 +150,10 @@ object CallManager {
     }
 
     fun hangup(id: Int?): CallOpResult = withTarget(Protocol.Cmd.HANGUP, id) { call ->
-        call.disconnect()
+        // Same split as reject(): Telecom ignores disconnect() on a call still in STATE_RINGING,
+        // so a hangup that lands on one - which CallTargets allows, and which a racing
+        // answer-then-hangup produces - would reply ok and leave the call ringing.
+        if (stateOf(call) == Call.STATE_RINGING) call.reject(false, null) else call.disconnect()
         CallOpResult.OK
     }
 

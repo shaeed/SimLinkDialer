@@ -81,7 +81,15 @@ A full `assembleDebug` from cold takes ~4 minutes here.
 
 | File | Role |
 |---|---|
-| `MainActivity.kt` | Compose dashboard, in three tabs: **Status** (link, setup, start/stop, calls, device), **Settings** (URL, token, raw-frames switch) and **Log** (filters, copy, clear). Every piece of state lives in `GatewayDashboard`, never inside a tab, or switching tabs would discard a half-typed URL. The audio alert and the `tel:` card are pinned **above** the tabs — the card's effect resolves the call id, so it has to stay composed. Portrait stacks them uncapped; a short viewport (a landscape phone) drops the title bar and lays them **side by side**, because stacked under any cap that still leaves the tab usable, **End call** falls off the bottom — and it is the only way to hang up a call placed at the handset. Only Status and Settings scroll; the log pane takes the rest of the Log tab, so a `LazyColumn` is never measured with infinite height. Also the `ACTION_DIAL` activity (role eligibility). `launchMode="singleTask"`, so a second intent reaches `onNewIntent`. |
+| `MainActivity.kt` | Compose dashboard, in four tabs: **Status** (link, setup, start/stop, calls, device), **Dial** (the pad), **Settings** (URL, token, raw-frames switch) and **Log** (filters, copy, clear). Every piece of state lives in `GatewayDashboard`, never inside a tab, or switching tabs would discard a half-typed URL. The audio alert and the `tel:` card are pinned **above** the tabs — the card's effect resolves the call id, so it has to stay composed. Portrait stacks them uncapped; a short viewport (a landscape phone) drops the title bar and lays them **side by side**, because stacked under any cap that still leaves the tab usable, **End call** falls off the bottom. Only Status and Settings scroll; the log pane takes the rest of the Log tab, so a `LazyColumn` is never measured with infinite height. Also the `ACTION_DIAL` activity (role eligibility); with a number it pins the card, without one it opens the **Dial** tab. `launchMode="singleTask"`, so a second intent reaches `onNewIntent`. |
+| `CallActivity.kt` | The handset's own call screen — Answer / Decline / Hang up, over the lock screen. **Deliberately not `MainActivity`**, which carries the URL, the token and the frame log; its own `taskAffinity`, so Back reaches the lock screen and not the dashboard. Stateless: it reads `GatewayState.calls`, so it follows Asterisk as readily as its own buttons, and finishes when the last call goes. |
+| `CallActions.kt` | The one path from a handset tap to Telecom, shared by the call screen and the notification, so both log identically. Drops an action whose call has already gone. |
+| `call/CallScreen.kt` | Pure: which call the notification and screen are about (**ringing outranks ongoing**, terminal states ignored), its status line, which of Answer/Decline/Hang up to offer, and whether the notification needs reposting. Where the handset's control rule lives, and what the tests cover. |
+| `call/CallNotifier.kt` | The call notification, posted by **`CallControlService`** — calls exist whether or not the gateway runs. Its own high-importance but **silent** channel (Telecom owns the ringtone), with a full-screen intent on a ringing call. |
+| `call/CallActionReceiver.kt` | The notification's buttons. Not exported; `FLAG_IMMUTABLE` PendingIntents with a request code **unique per call and action**, since extras do not distinguish two PendingIntents. |
+| `call/EmergencyNumbers.kt` | Pure, over-inclusive fallback behind `TelephonyManager.isEmergencyNumber`, so `LocalDialer`'s guards are never the reason an emergency call does not go out. |
+| `call/HandsetDialPolicy.kt` | Pure: whether to refuse a handset dial (and which guards an emergency number skips), and **which** new Telecom call belongs to it — matched against the ids present before the dial, since an emergency call is placed while Asterisk's own call is still up. |
+| `ui/DialPad.kt` | The pad. Places calls through `LocalDialer`, never Telecom directly. |
 | `GatewayService.kt` | Always-on foreground service. Owns the client, the 15 s heartbeat, the `connected` snapshot, and the static `emit()` the Telecom side sends events through. |
 | `net/GatewayClient.kt` | The WebSocket itself: one `OkHttpClient`, bearer auth on the upgrade, exponential backoff, retires the previous socket by **generation** before opening a new one, so a cancelled socket's late callbacks cannot schedule a reconnect. Refuses an unusable URL or token instead of throwing. Delivers commands on the **main looper**. |
 | `net/ServerUrl.kt` | Pure validation of the URL (`ws`/`wss`, via OkHttp's own parser) and the token (printable ASCII). Run in the UI and again in `connect()`. |
@@ -94,7 +102,7 @@ A full `assembleDebug` from cold takes ~4 minutes here.
 | `device/DeviceStatus.kt` | `SimStatus`, `BatteryStatus`, `AudioStatus` and their parsers. Value types, not `JSONObject`, so a `StateFlow` drops an unchanged reading instead of recomposing on every signal wobble. |
 | `CommandRouter.kt` | Dispatches every command, builds replies, and holds the 32-entry per-connection reply cache that makes retries idempotent. Domain work is delegated, not inlined. |
 | `CallManager.kt` | Registry of live `Call`s keyed by a **monotonic counter**. All call control, snapshots, event dedupe, and `request_id` hand-off. Synchronized. |
-| `CallControlService.kt` | The `InCallService`. Turns Telecom callbacks into `incoming_call` / `call_state` events, and owns **mute and audio routing** (both are InCallService operations, not `Call` ones). Bound only while calls exist, so audio commands answer `no_call` otherwise. Also publishes the call list and audio state to `GatewayState` — separately from `emit`, which suppresses silent states and repeats that the screen still wants. |
+| `CallControlService.kt` | The `InCallService`. Turns Telecom callbacks into `incoming_call` / `call_state` events, posts the **call notification**, answers `onBringToForeground` with the call screen, and owns **mute and audio routing** (both are InCallService operations, not `Call` ones). Bound only while calls exist, so audio commands answer `no_call` otherwise. Also publishes the call list and audio state to `GatewayState` — separately from `emit`, which suppresses silent states and repeats that the screen still wants. |
 | `device/SimInfo.kt` | Active SIMs and the slot ↔ `PhoneAccountHandle` mapping for multi-SIM dialing. |
 | `device/NetworkMonitor.kt` | Per-SIM signal and service state → throttled `network` events, and every reading **before** the throttle to `GatewayState` — the throttle spares the socket, not the screen. |
 | `device/BatteryMonitor.kt` | `ACTION_BATTERY_CHANGED` → throttled `battery` events, and likewise every reading to `GatewayState`, before the 5-point gate. |
@@ -109,7 +117,7 @@ A full `assembleDebug` from cold takes ~4 minutes here.
 | `protocol/CallStates.kt` | Telecom state → protocol state, including `DisconnectCause` → `BUSY`/`FAILED`. |
 | `call/CallTargets.kt` | Which call a command hits when `call_id` is omitted. |
 | `call/DialRequest.kt` | Pure `tel:` URI → number, for the intents the activity answers. |
-| `call/LocalDialer.kt` | Places and ends a call started by hand at the handset. Separate from `CommandRouter.dial`: it clears the pending dial so a local call cannot inherit a remote `request_id`, and refuses while any call is up. |
+| `call/LocalDialer.kt` | Places and ends a call started by hand at the handset, from the `tel:` card or the dial pad. Separate from `CommandRouter.dial`: it clears the pending dial so a local call cannot inherit a remote `request_id`, and refuses while any call is up — **except for an emergency number**, which skips those guards. |
 | `GatewaySettings.kt` | SharedPreferences: URL, token, install-scoped device UUID, the raw-frame and permission-prompt flags, and the single default-URL constant. |
 | `LogBuffer.kt` | 200-line `StateFlow` log with monotonic line ids, the only logging path (nothing goes to Logcat). A frame line keeps **both** its redacted summary and the raw frame, so the raw-frames switch is display-only and a copied log is always redacted. Heartbeats are deliberately not logged. |
 
@@ -121,7 +129,7 @@ Flow: UI → `GatewayService` → `GatewayClient` ⇄ Asterisk; inbound commands
 `connected` snapshot is built from an OkHttp thread. Keep it that way.
 
 **What is unit-testable:** `protocol/`, `call/`, and the mappers in `device/`, `data/` and
-`messaging/`, and `ui/GatewayPresentation.kt` and `ui/StatusPresentation.kt`, are pure and covered (137 tests). Framework constants (`Call.STATE_*`,
+`messaging/`, and `ui/GatewayPresentation.kt`, `ui/StatusPresentation.kt`, `call/CallScreen.kt`, `call/EmergencyNumbers.kt` and `call/HandsetDialPolicy.kt`, are pure and covered (165 tests). Framework constants (`Call.STATE_*`,
 `CallAudioState.ROUTE_*`, `CallLog.Calls.*_TYPE`, SMS result codes) are compile-time ints, so they
 work in JVM tests even though android.jar's *methods* are stubs. `CallManager`, `CommandRouter`, the
 monitors and the services need Robolectric or an instrumented test and have none — **put new
@@ -153,7 +161,7 @@ decisions most likely to trip you up:
 
 ## Testing on hardware
 
-- `docs/DEVICE_TEST_PLAN.md` — 250 manual test cases split by phase, with a gating section to run
+- `docs/DEVICE_TEST_PLAN.md` — 265 manual test cases split by phase, with a gating section to run
   first. Its §6 lists places where the code and `PROTOCOL.md` disagree; expected results follow the
   **code**.
 - `tools/gateway_harness.py` — a stand-in Asterisk server for driving the app by hand
@@ -209,18 +217,37 @@ Unknown commands are rejected with `unknown_command`; things the platform cannot
   call up asks first. The tabs were driven there too: a URL edit survives a tab switch and a
   rotation, the calls panel tracked a live call with its number redacted, the device panel followed
   a `dumpsys battery set level` the socket never saw, `mute on` raised the muted alert, and Stop
-  with a call up left the call row while clearing SIM and battery. Everything that needs real radio
-  hardware is still unchecked: dual-SIM dialing, multi-digit DTMF pacing, SMS send/receive, USSD,
-  and audio routing over a real headset — the emulator offers **only** the speaker route, so the
-  earpiece alert, the one failure the server cannot see, is covered by unit tests alone. Dual SIM,
-  two simultaneous calls, pulling a SIM and the missing-permission SIM row are untested too. Whether
-  the restricted SMS and call-log permissions can be granted for this install method is also
-  still unknown.
-- **No dial pad and no in-call UI.** The manifest qualifies for the role, but Android's guidance for
-  `ROLE_DIALER` also expects incoming and ongoing call UIs; an **inbound** call still shows nothing
-  from this app. An **outbound** `tel:` intent at least surfaces as a card on the dashboard, with
-  Call and End call, so the number is not lost and a call placed by hand can be hung up. This is
-  still the strongest argument for the spec's "modify an existing dialer" route.
+  with a call up left the call row while clearing SIM and battery. The call surfaces were driven
+  there as well: an incoming call raised the notification **with the gateway stopped**, Answer and
+  Hang up and Decline all worked from it, `USE_FULL_SCREEN_INTENT` was granted (with the dialer
+  role held; which of the two granted it was not established) and `CallActivity` woke the locked
+  screen and showed the caller, its own Answer and Hang up worked there, **Back from it reached
+  the lock screen and not the dashboard**, a second call switched the notification to the ringing
+  one with *and 1 other call* and declining it reverted the notification, answering a second call
+  put the first on `HOLDING` and Hang up correctly ended the **active** one, the dial pad placed a
+  call and logged it redacted, a bare `ACTION_DIAL` and a bare `CALL_BUTTON` both opened the Dial
+  tab, and the pad scrolled to Call in landscape with both cards pinned. Everything that needs real radio hardware is still unchecked:
+  dual-SIM dialing, multi-digit DTMF pacing, SMS send/receive, USSD, and audio routing over a real
+  headset — the emulator offers **only** the speaker route, so the earpiece alert, the one failure
+  the server cannot see, is covered by unit tests alone. Dual SIM, pulling a SIM, the
+  missing-permission SIM row, and the emergency-number bypass (never dialled, by policy) are
+  untested too. Whether the restricted SMS and call-log permissions can be granted for this install
+  method is also still unknown.
+- **The call UI is deliberately minimal**: Answer, Decline, Hang up and a dial pad, and nothing
+  else. No contacts, no call history, no in-call keypad, no merge or transfer. **Mute and audio
+  route are absent on purpose** — the route *is* the audio bridge (PROTOCOL.md §8), and a second
+  controller at the handset is how the server ends up believing a route it no longer holds. The
+  dashboard's call list stays read-only for the same reason. If this phone ever needs to be a
+  phone someone carries, that is still the argument for the spec's "modify an existing dialer".
+- **`Call.answer()` and `Call.disconnect()` are fire-and-forget**, so an `ok` reply means the app
+  issued the operation, not that Telecom carried it out. The server should trust `call_state`.
+  This is how a race was found and fixed: `hangup` on a call still `RINGING` — which
+  `CallTargets` allows, and which an `answer` immediately followed by a `hangup` produces — called
+  `disconnect()`, which Telecom ignores for a ringing call, so the reply was `ok` and the call
+  stayed up. It now rejects such a call, the same split `reject` already made.
+- **Every incoming call now wakes the gateway phone's screen** and shows the caller, over the lock
+  screen. That is what `ROLE_DIALER` expects, but it is a change in how the handset behaves where
+  it sits.
 - Cleartext traffic is permitted **app-wide** (`res/xml/network_security_config.xml`) for LAN
   `ws://`. Narrow it to a domain-config if the server is ever reachable off-LAN.
 - **Slot-to-SIM dialing needs API 30+** (`TelephonyManager.getSubscriptionId(handle)`); below that

@@ -11,6 +11,14 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!--
+        Lets an incoming call raise its screen on a locked handset. Restricted from API 34 to
+        calling and alarm apps. Granted on the API 37 emulator with the dialer role held; which
+        of the two did it was not established, so do not rely on the role alone. Denied, the
+        notification still arrives as a heads-up, so nothing is lost but the full screen.
+    -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+
     <!-- Prerequisite for a connectedDevice foreground service on API 34+; normal permission. -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -58,8 +66,12 @@
                 Required for the ROLE_DIALER role: the system only offers the role to an app that
                 answers ACTION_DIAL. Both the data-less and tel: forms must resolve.
             -->
+            <!-- DIAL and CALL_BUTTON with no number: "open the dialer". Both need a filter
+                 with no <data>, or they fall through to the tel:-scoped one below and never
+                 match - CALL_BUTTON by definition carries no data. -->
             <intent-filter>
                 <action android:name="android.intent.action.DIAL" />
+                <action android:name="android.intent.action.CALL_BUTTON" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
             <intent-filter>
@@ -97,6 +109,24 @@
         </receiver>
 
         <!-- Bound by Telecom while calls exist, once this app holds the dialer role. -->
+        <!--
+            The handset's own call screen. Separate from MainActivity because it shows over the
+            lock screen, and the dashboard holds the server URL, the auth token and the frame log.
+            Not exported: only this app's own notification and InCallService start it.
+        -->
+        <activity
+            android:name=".CallActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:showOnLockScreen="true"
+            android:taskAffinity=".CallActivity"
+            android:theme="@style/Theme.SimLinkDialer" />
+
+        <receiver
+            android:name=".call.CallActionReceiver"
+            android:exported="false" />
+
         <service
             android:name=".CallControlService"
             android:exported="true"
