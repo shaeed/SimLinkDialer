@@ -12,6 +12,12 @@ GSM Network  ->  Android phone (default dialer)  ->  CallControlService
 This repository is the **Android half**. The Asterisk/Linux side lives elsewhere and is not built
 yet; it will be written against [`PROTOCOL.md`](PROTOCOL.md), which is the canonical contract.
 
+> **Before building that half, read
+> [`docs/ASTERISK_INTEGRATION.md`](docs/ASTERISK_INTEGRATION.md).** Asterisk expects a trunk to be
+> a *channel* — signalling and media together — and this app's protocol is a control plane with
+> the audio on a separate wire. Closing that gap is a real piece of work, and Asterisk already
+> ships `chan_mobile`, which does much of this job over Bluetooth. The doc compares the options.
+
 > **Status:** all three protocol phases and three UI phases are implemented, with 165 unit tests.
 > **Nothing has been verified on a physical handset** — the app has been driven on an API 37
 > emulator against the bundled test server. See [Known limitations](#known-limitations).
@@ -135,6 +141,7 @@ never shows the server URL, the token or the frame log.
 |---|---|
 | [`PROTOCOL.md`](PROTOCOL.md) | The canonical wire contract. Read it before changing anything on the wire. |
 | [`CLAUDE.md`](CLAUDE.md) | Architecture, file-by-file roles, and the reasoning behind the design constraints. |
+| [`docs/ASTERISK_INTEGRATION.md`](docs/ASTERISK_INTEGRATION.md) | How this reaches Asterisk, what is still missing, and the alternatives — including `chan_mobile`. |
 | [`docs/DEVICE_TEST_PLAN.md`](docs/DEVICE_TEST_PLAN.md) | 265 manual test cases for real hardware. |
 
 ## License

@@ -15,7 +15,7 @@ GSM Network → Android Phone (default dialer app) → CallControlService
 ```
 
 Single Gradle module (`:app`), Kotlin + Jetpack Compose. Package / applicationId:
-`com.shaeed.simlinkdialer`. This directory is **not a git repository**.
+`com.shaeed.simlinkdialer`.
 
 ### Design constraints (honour these in every change)
 
@@ -27,9 +27,7 @@ Single Gradle module (`:app`), Kotlin + Jetpack Compose. Package / applicationId
 - **No root, no vendor-specific APIs.** The phone must be swappable for any supported Android
   device, so stay on public Telecom/Telephony APIs.
 - **Android always connects outward**: Android is the WebSocket *client*, Asterisk the *server*.
-- **Logic lives in the service layer, not the UI.** Open question: the spec calls for modifying an
-  existing open-source dialer, but this repo is a standalone from-scratch app — so avoid deep
-  coupling to the current Compose screen either way.
+- **Logic lives in the service layer, not the UI.**
 - **The spec's single "CallControlService → WebSocket client" box is deliberately two classes
   here.** Android binds an `InCallService` only while calls exist, so the socket lives in the
   always-on `GatewayService` instead. **Do not merge them** to "match the spec" — the connection
@@ -161,6 +159,12 @@ decisions most likely to trip you up:
 
 ## Testing on hardware
 
+- `docs/ASTERISK_INTEGRATION.md` — **read before starting the server repo.** Asterisk takes a
+  trunk as a *channel* (signalling and media bound together); this app is a control plane with the
+  audio on a separate wire, so there is no `chan_simlink` to `Dial()`. Compares `chan_mobile`
+  (which already does much of this over Bluetooth HFP), an ARI application over this protocol, and
+  a hardware gateway. Also records *why* the hardware audio bridge exists: Android reserves
+  `CAPTURE_AUDIO_OUTPUT` for system apps, so an unprivileged app cannot capture call audio at all.
 - `docs/DEVICE_TEST_PLAN.md` — 265 manual test cases split by phase, with a gating section to run
   first. Its §6 lists places where the code and `PROTOCOL.md` disagree; expected results follow the
   **code**.
