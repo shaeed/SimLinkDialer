@@ -142,6 +142,7 @@ never shows the server URL, the token or the frame log.
 | [`PROTOCOL.md`](PROTOCOL.md) | The canonical wire contract. Read it before changing anything on the wire. |
 | [`CLAUDE.md`](CLAUDE.md) | Architecture, file-by-file roles, and the reasoning behind the design constraints. |
 | [`docs/ASTERISK_INTEGRATION.md`](docs/ASTERISK_INTEGRATION.md) | How this reaches Asterisk, what is still missing, and the alternatives — including `chan_mobile`. |
+| [`docs/ARI_APPLICATION.md`](docs/ARI_APPLICATION.md) | Design sketch for the Linux half, if it is built as an ARI application over this protocol. |
 | [`docs/DEVICE_TEST_PLAN.md`](docs/DEVICE_TEST_PLAN.md) | 265 manual test cases for real hardware. |
 
 ## License

@@ -108,6 +108,10 @@ Asterisk's own; a per-phone process reads that phone's sound card and pumps RTP.
 timing. This is writing a channel driver in userspace, and the timing is the hard half, not the
 signalling.
 
+[`ARI_APPLICATION.md`](ARI_APPLICATION.md) sketches this route in detail — both call flows, the
+state mapping, the id-correlation problem, and a build order that tests the audio before anything
+else is written.
+
 ### 4.3 A hardware GSM gateway
 
 Dropping the phone entirely. Presents SIP, works out of the box, costs money, and loses everything

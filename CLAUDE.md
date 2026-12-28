@@ -165,6 +165,10 @@ decisions most likely to trip you up:
   (which already does much of this over Bluetooth HFP), an ARI application over this protocol, and
   a hardware gateway. Also records *why* the hardware audio bridge exists: Android reserves
   `CAPTURE_AUDIO_OUTPUT` for system apps, so an unprivileged app cannot capture call audio at all.
+- `docs/ARI_APPLICATION.md` — design sketch for the Linux half as an ARI application: both call
+  flows, the state mapping, `(device_id, call_id)` correlation, and the constraint that shapes it
+  — **one headset lead is one speech channel**, so a phone carries one audible call however many
+  the protocol allows.
 - `docs/DEVICE_TEST_PLAN.md` — 265 manual test cases split by phase, with a gating section to run
   first. Its §6 lists places where the code and `PROTOCOL.md` disagree; expected results follow the
   **code**.
